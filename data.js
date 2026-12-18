@@ -1,54 +1,43 @@
-// Données par défaut. Le programme et le plan sont des EXEMPLES : ils seront remplacés par ceux de ton PDF.
+// Démo publique. Ton vrai programme est chiffré dans plan.enc (ou servi en privé dans Claude).
 
-export const DEFAULT_PROGRAM = {
-  name: "Exemple Push / Pull / Legs",
-  days: [
-    { id: "push", name: "Push", focus: "Pecs · Épaules · Triceps", exercises: [
-      { name: "Développé couché", sets: 4, repMin: 6, repMax: 10, rest: 150, kg: 60, inc: 2.5 },
-      { name: "Développé militaire", sets: 3, repMin: 8, repMax: 10, rest: 120, kg: 35, inc: 2.5 },
-      { name: "Développé incliné haltères", sets: 3, repMin: 8, repMax: 12, rest: 90, kg: 22, inc: 2 },
-      { name: "Élévations latérales", sets: 3, repMin: 12, repMax: 15, rest: 60, kg: 8, inc: 1 },
-      { name: "Dips", sets: 3, repMin: 8, repMax: 12, rest: 90, kg: 0, inc: 2.5 },
-    ] },
-    { id: "pull", name: "Pull", focus: "Dos · Biceps", exercises: [
-      { name: "Tractions", sets: 4, repMin: 6, repMax: 10, rest: 120, kg: 0, inc: 2.5 },
-      { name: "Rowing barre", sets: 4, repMin: 8, repMax: 10, rest: 120, kg: 50, inc: 2.5 },
-      { name: "Tirage poitrine", sets: 3, repMin: 10, repMax: 12, rest: 90, kg: 45, inc: 2.5 },
-      { name: "Face pull", sets: 3, repMin: 12, repMax: 15, rest: 60, kg: 15, inc: 2.5 },
-      { name: "Curl haltères", sets: 3, repMin: 10, repMax: 12, rest: 60, kg: 12, inc: 1 },
-    ] },
-    { id: "legs", name: "Legs", focus: "Jambes · Abdos", exercises: [
-      { name: "Squat", sets: 4, repMin: 6, repMax: 8, rest: 180, kg: 80, inc: 5 },
-      { name: "Soulevé de terre roumain", sets: 3, repMin: 8, repMax: 10, rest: 120, kg: 70, inc: 5 },
-      { name: "Presse à cuisses", sets: 3, repMin: 10, repMax: 12, rest: 90, kg: 120, inc: 10 },
-      { name: "Leg curl", sets: 3, repMin: 10, repMax: 12, rest: 60, kg: 35, inc: 2.5 },
-      { name: "Gainage", sets: 3, repMin: 45, repMax: 60, rest: 45, kg: 0, inc: 0, unit: "sec" },
-    ] },
-  ],
+export const DEMO_PLAN = {
+  v: 3, demo: true, owner: "", title: "Programme de démonstration", start: "2026-01-01",
+  phases: [{ id: "base", name: "Démo", from: "2026-01-01", to: "2027-12-31", day: "base", desc: "Programme d'exemple." }],
+  program: {
+    name: "Démo 3 jours",
+    finishers: { cardio: { label: "Cardio 20 min", detail: "Tapis ou vélo, rythme facile." } },
+    days: [
+      { id: "a", dow: 1, name: "Haut du corps", short: "Haut", duration: "50 min", warmup: "5 min de rameur, puis 2 séries légères.", finish: ["cardio"], exercises: [
+        { name: "Développé couché", muscle: "Pecs", sets: 3, min: 6, max: 10, kg: 60, rir: "1 à 2", rest: 150, inc: 2.5, cue: "Omoplates serrées, pieds ancrés.", alt: "Développé machine" },
+        { name: "Tirage vertical", muscle: "Dos", sets: 3, min: 8, max: 12, kg: 50, rir: "1 à 2", rest: 120, inc: 4, cue: "Coudes vers les côtes.", alt: "Tractions assistées" },
+        { name: "Élévations latérales", muscle: "Épaules", sets: 3, min: 12, max: 20, kg: 8, rir: "0 à 1", rest: 75, inc: 1, cue: "Buste immobile.", alt: "Poulie" } ] },
+      { id: "b", dow: 3, name: "Jambes", short: "Jambes", duration: "50 min", warmup: "5 min de vélo.", finish: ["cardio"], exercises: [
+        { name: "Presse à cuisses", muscle: "Quadriceps", sets: 3, min: 8, max: 12, kg: 120, rir: "1 à 2", rest: 150, inc: 10, cue: "Profondeur constante.", alt: "Hack squat" },
+        { name: "Leg curl", muscle: "Ischios", sets: 3, min: 10, max: 15, kg: 30, rir: "1", rest: 90, inc: 2.5, cue: "Retour freiné.", alt: "Soulevé roumain" } ] },
+      { id: "c", dow: 5, name: "Bras et gainage", short: "Bras", duration: "40 min", warmup: "Échauffement articulaire.", finish: [], exercises: [
+        { name: "Curl haltères", muscle: "Biceps", sets: 3, min: 8, max: 12, kg: 12, rir: "0 à 1", rest: 75, inc: 2, cue: "Coudes fixes.", alt: "Curl poulie" },
+        { name: "Gainage", muscle: "Abdos", sets: 3, min: 30, max: 60, unit: "sec", rir: "—", rest: 60, inc: 0, cue: "Bassin neutre.", alt: "Crunch" } ] }
+    ],
+    rules: [{ t: "Monter", d: "Quand toutes les séries atteignent le haut de la fourchette, charge suivante." }]
+  },
+  nutrition: {
+    intro: "Exemple de journée type.",
+    days: { base: { name: "Journée type", kcal: 2400, p: 160, c: 260, f: 75, note: "", meals: [
+      { id: "m1", slot: "Petit-déjeuner", time: "08:00", items: "80 g d'avoine, 250 ml de lait, 1 banane, 1 dose de whey", kcal: 720, p: 45, c: 100, f: 13 },
+      { id: "m2", slot: "Déjeuner", time: "12:30", items: "180 g de poulet, 200 g de riz cuit, légumes, huile d'olive", kcal: 700, p: 60, c: 70, f: 18 },
+      { id: "m3", slot: "Collation", time: "16:30", items: "200 g de fromage blanc, 30 g d'amandes, 1 pomme", kcal: 400, p: 24, c: 30, f: 18 },
+      { id: "m4", slot: "Dîner", time: "20:00", items: "150 g de saumon, 250 g de patate douce, légumes", kcal: 600, p: 35, c: 60, f: 26 } ] } },
+    rules: [{ t: "Protéines à chaque repas", d: "" }], swaps: [], cheat: null, supps: []
+  },
+  habits: [{ id: "weigh", label: "Pesée", icon: "scale", auto: "weight" }, { id: "sleep", label: "8 h de sommeil", icon: "moon" }],
+  reminders: [], tracking: { weigh: "Pèse-toi le matin.", waist: "", rules: {}, manual: [], goals: [] }
 };
 
-export const DEFAULT_PLAN = {
-  name: "Exemple 2400 kcal",
-  kcal: 2400, protein: 160, carbs: 260, fat: 75,
-  meals: [
-    { id: "pdj", slot: "Petit-déjeuner", time: "08:00", items: "80 g flocons d'avoine, 250 ml lait, 1 banane, 1 dose de whey", kcal: 720, protein: 45, carbs: 100, fat: 13 },
-    { id: "dej", slot: "Déjeuner", time: "12:30", items: "180 g poulet, 200 g riz cuit, légumes, 1 c. huile d'olive", kcal: 700, protein: 60, carbs: 65, fat: 18 },
-    { id: "col", slot: "Collation", time: "16:30", items: "200 g fromage blanc, 30 g amandes, 1 pomme", kcal: 400, protein: 24, carbs: 30, fat: 17 },
-    { id: "din", slot: "Dîner", time: "20:00", items: "150 g saumon, 250 g patate douce, légumes", kcal: 600, protein: 35, carbs: 55, fat: 22 },
-  ],
-  rules: [
-    "Protéines à chaque repas.",
-    "1,5 à 2 L d'eau par jour.",
-    "Pas de sucre ni d'alcool en semaine.",
-  ],
-};
-
-// Aliments courants, valeurs pour 100 g (ou 100 ml).
-// k kcal, p protéines, c glucides, f lipides, u poids d'une unité (g), d portion par défaut (g), a alias (sans accents).
 export const FOODS = [
-  { n: "Poulet", k: 165, p: 31, c: 0, f: 3.6, d: 150, a: ["poulet", "blanc de poulet", "filet de poulet", "escalope de poulet", "aiguillette"] },
-  { n: "Dinde", k: 135, p: 29, c: 0, f: 1.5, d: 150, a: ["dinde", "escalope de dinde"] },
-  { n: "Steak haché 5 %", k: 137, p: 21, c: 0, f: 5, u: 100, a: ["steak hache 5", "boeuf hache 5"] },
+  { n: "Poulet (cru)", k: 115, p: 23.5, c: 0, f: 2, d: 200, a: ["poulet", "blanc de poulet", "filet de poulet", "escalope de poulet", "aiguillette"] },
+  { n: "Poulet cuit", k: 165, p: 31, c: 0, f: 3.6, d: 150, a: ["poulet cuit", "poulet roti"] },
+  { n: "Dinde (crue)", k: 110, p: 24, c: 0, f: 1.5, d: 200, a: ["dinde", "escalope de dinde"] },
+  { n: "Bœuf 5 %", k: 125, p: 21, c: 0, f: 5, u: 100, a: ["steak hache 5", "boeuf hache 5", "boeuf a 5", "boeuf 5"] },
   { n: "Steak haché", k: 215, p: 18, c: 0, f: 15, u: 100, a: ["steak hache", "boeuf hache", "viande hachee"] },
   { n: "Steak de bœuf", k: 150, p: 26, c: 0, f: 5, u: 150, a: ["steak", "boeuf", "bavette", "rumsteck", "entrecote"] },
   { n: "Porc", k: 190, p: 27, c: 0, f: 9, d: 150, a: ["porc", "cote de porc", "filet mignon"] },
@@ -63,20 +52,22 @@ export const FOODS = [
   { n: "Skyr", k: 63, p: 11, c: 4, f: 0.2, u: 150, a: ["skyr"] },
   { n: "Yaourt nature", k: 60, p: 4, c: 5, f: 3, u: 125, a: ["yaourt", "yogourt", "yoghourt"] },
   { n: "Yaourt grec", k: 120, p: 6, c: 4, f: 10, u: 150, a: ["yaourt grec"] },
-  { n: "Lait demi-écrémé", k: 46, p: 3.3, c: 4.8, f: 1.6, d: 250, a: ["lait"] },
+  { n: "Lait demi-écrémé", k: 46, p: 3.3, c: 4.8, f: 1.6, d: 250, a: ["lait", "lait demi ecreme"] },
+  { n: "Lait écrémé", k: 34, p: 3.4, c: 4.9, f: 0.1, d: 250, a: ["lait ecreme"] },
+  { n: "Protéine végétale", k: 380, p: 75, c: 6, f: 6, u: 25, a: ["proteine vegetale", "proteine", "dose de proteine", "scoop"] },
   { n: "Whey", k: 380, p: 78, c: 8, f: 5, u: 30, a: ["whey", "proteine en poudre", "shaker"] },
   { n: "Barre protéinée", k: 350, p: 30, c: 35, f: 10, u: 60, a: ["barre proteinee", "barre de proteine"] },
   { n: "Fromage", k: 380, p: 28, c: 0, f: 30, u: 30, a: ["fromage", "emmental", "comte", "gruyere", "cheddar"] },
   { n: "Mozzarella", k: 250, p: 18, c: 2, f: 19, u: 125, a: ["mozzarella", "mozza"] },
   { n: "Tofu", k: 144, p: 15, c: 3, f: 9, d: 150, a: ["tofu"] },
-  { n: "Riz cuit", k: 130, p: 2.7, c: 28, f: 0.3, d: 200, a: ["riz"] },
-  { n: "Riz cru", k: 350, p: 7, c: 77, f: 1, d: 70, a: ["riz cru"] },
+  { n: "Riz cuit", k: 130, p: 2.7, c: 28, f: 0.3, d: 200, a: ["riz cuit"] },
+  { n: "Riz (cru)", k: 350, p: 7, c: 77, f: 1, d: 50, a: ["riz", "riz cru", "riz sec"] },
   { n: "Pâtes cuites", k: 157, p: 5.8, c: 31, f: 0.9, d: 250, a: ["pates", "spaghetti", "penne", "tagliatelle", "macaroni", "coquillette"] },
-  { n: "Pâtes crues", k: 360, p: 12, c: 72, f: 1.5, d: 90, a: ["pates crues"] },
+  { n: "Pâtes (sèches)", k: 360, p: 12, c: 72, f: 1.5, d: 75, a: ["pates crues", "pates seches"] },
   { n: "Quinoa cuit", k: 120, p: 4.4, c: 21, f: 1.9, d: 200, a: ["quinoa"] },
   { n: "Semoule cuite", k: 112, p: 3.8, c: 23, f: 0.2, d: 200, a: ["semoule", "couscous"] },
-  { n: "Patate douce", k: 86, p: 1.6, c: 20, f: 0.1, d: 250, a: ["patate douce"] },
-  { n: "Pomme de terre", k: 80, p: 2, c: 17, f: 0.1, d: 250, a: ["pomme de terre", "patate", "puree"] },
+  { n: "Patate douce (crue)", k: 86, p: 1.6, c: 20, f: 0.1, d: 250, a: ["patate douce"] },
+  { n: "Pomme de terre", k: 80, p: 2, c: 17, f: 0.1, d: 350, a: ["pomme de terre", "pommes de terre", "patate", "puree"] },
   { n: "Lentilles cuites", k: 116, p: 9, c: 20, f: 0.4, d: 200, a: ["lentille"] },
   { n: "Pois chiches cuits", k: 164, p: 9, c: 27, f: 2.6, d: 150, a: ["pois chiche", "houmous"] },
   { n: "Haricots rouges", k: 127, p: 8.7, c: 22, f: 0.5, d: 150, a: ["haricots rouges"] },
@@ -93,7 +84,14 @@ export const FOODS = [
   { n: "Fruit", k: 55, p: 0.6, c: 13, f: 0.2, u: 150, a: ["fruit", "poire", "peche", "kiwi", "abricot", "ananas", "mangue", "raisin"] },
   { n: "Compote", k: 70, p: 0.3, c: 17, f: 0.1, u: 100, a: ["compote"] },
   { n: "Légumes", k: 30, p: 2, c: 5, f: 0.3, d: 200, a: ["legume", "brocoli", "haricots verts", "courgette", "epinard", "chou", "carotte", "poivron", "ratatouille", "champignon", "asperge"] },
-  { n: "Salade", k: 15, p: 1.4, c: 2.9, f: 0.2, d: 80, a: ["salade", "tomate", "concombre", "crudite"] },
+  { n: "Tomates", k: 18, p: 0.9, c: 3.5, f: 0.2, u: 100, a: ["tomate"] },
+  { n: "Salade", k: 15, p: 1.4, c: 2.9, f: 0.2, d: 80, a: ["salade", "concombre", "crudite"] },
+  { n: "Légumes verts", k: 30, p: 2.5, c: 4, f: 0.3, d: 250, a: ["legumes verts", "haricots verts"] },
+  { n: "Sardines (boîte)", k: 210, p: 24, c: 0, f: 12.5, u: 95, a: ["sardine", "boite de sardines"] },
+  { n: "Créatine", k: 0, p: 0, c: 0, f: 0, u: 5, a: ["creatine"] },
+  { n: "Café", k: 2, p: 0.1, c: 0, f: 0, u: 100, a: ["cafe", "expresso", "espresso"] },
+  { n: "Boisson énergisante", k: 46, p: 0, c: 11, f: 0, u: 500, x: 1, a: ["monster", "celsius", "red bull", "redbull", "boisson energisante"] },
+  { n: "French tacos", k: 235, p: 10, c: 24, f: 11, u: 450, x: 1, a: ["tacos", "french tacos"] },
   { n: "Avocat", k: 160, p: 2, c: 9, f: 15, u: 140, a: ["avocat"] },
   { n: "Amandes", k: 579, p: 21, c: 22, f: 50, u: 1.2, d: 30, a: ["amande"] },
   { n: "Noix", k: 654, p: 15, c: 14, f: 65, d: 30, a: ["noix", "noisette", "cajou", "oleagineux"] },
@@ -102,20 +100,20 @@ export const FOODS = [
   { n: "Beurre", k: 717, p: 0.9, c: 0.1, f: 81, u: 10, a: ["beurre"] },
   { n: "Chocolat noir", k: 550, p: 7, c: 46, f: 36, u: 10, d: 20, a: ["chocolat"] },
   { n: "Miel", k: 304, p: 0.3, c: 82, f: 0, u: 20, a: ["miel"] },
-  { n: "Confiture", k: 250, p: 0.4, c: 62, f: 0.1, u: 20, a: ["confiture", "nutella", "pate a tartiner"] },
-  { n: "Croissant", k: 406, p: 8, c: 46, f: 21, u: 60, a: ["croissant", "viennoiserie"] },
-  { n: "Pain au chocolat", k: 414, p: 7, c: 46, f: 22, u: 65, a: ["pain au chocolat", "chocolatine"] },
-  { n: "Gâteau", k: 400, p: 5, c: 55, f: 18, u: 80, a: ["gateau", "patisserie", "cookie", "brownie", "biscuit", "donut"] },
-  { n: "Glace", k: 210, p: 3.5, c: 25, f: 11, u: 100, a: ["glace", "creme glacee"] },
-  { n: "Pizza", k: 270, p: 11, c: 33, f: 10, u: 350, a: ["pizza"] },
-  { n: "Burger", k: 250, p: 13, c: 24, f: 11, u: 220, a: ["burger", "hamburger", "cheeseburger", "big mac"] },
-  { n: "Frites", k: 312, p: 3.4, c: 41, f: 15, u: 150, a: ["frite"] },
-  { n: "Kebab", k: 215, p: 12, c: 20, f: 10, u: 400, a: ["kebab", "tacos", "durum"] },
+  { n: "Confiture", k: 250, p: 0.4, c: 62, f: 0.1, u: 20, x: 1, a: ["confiture", "nutella", "pate a tartiner"] },
+  { n: "Croissant", k: 406, p: 8, c: 46, f: 21, u: 60, x: 1, a: ["croissant", "viennoiserie"] },
+  { n: "Pain au chocolat", k: 414, p: 7, c: 46, f: 22, u: 65, x: 1, a: ["pain au chocolat", "chocolatine"] },
+  { n: "Gâteau", k: 400, p: 5, c: 55, f: 18, u: 80, x: 1, a: ["gateau", "patisserie", "cookie", "brownie", "biscuit", "donut"] },
+  { n: "Glace", k: 210, p: 3.5, c: 25, f: 11, u: 100, x: 1, a: ["glace", "creme glacee"] },
+  { n: "Pizza", k: 270, p: 11, c: 33, f: 10, u: 350, x: 1, a: ["pizza"] },
+  { n: "Burger", k: 250, p: 13, c: 24, f: 11, u: 220, x: 1, a: ["burger", "hamburger", "cheeseburger", "big mac"] },
+  { n: "Frites", k: 312, p: 3.4, c: 41, f: 15, u: 150, x: 1, a: ["frite"] },
+  { n: "Kebab", k: 215, p: 12, c: 20, f: 10, u: 400, x: 1, a: ["kebab", "durum"] },
   { n: "Sushi", k: 150, p: 6, c: 28, f: 1.5, u: 30, a: ["sushi", "maki", "california"] },
   { n: "Sandwich", k: 250, p: 11, c: 28, f: 10, u: 250, a: ["sandwich", "panini", "wrap"] },
-  { n: "Soda", k: 42, p: 0, c: 10.6, f: 0, u: 330, a: ["coca", "soda", "fanta", "sprite", "ice tea", "orangina"] },
+  { n: "Soda", k: 42, p: 0, c: 10.6, f: 0, u: 330, x: 1, a: ["coca", "soda", "fanta", "sprite", "ice tea", "orangina"] },
   { n: "Jus de fruit", k: 45, p: 0.5, c: 10, f: 0.1, d: 200, a: ["jus"] },
-  { n: "Bière", k: 43, p: 0.5, c: 3.6, f: 0, u: 250, a: ["biere"] },
-  { n: "Vin", k: 85, p: 0.1, c: 2.6, f: 0, u: 125, a: ["vin"] },
-  { n: "Alcool fort", k: 230, p: 0, c: 0, f: 0, u: 40, a: ["whisky", "vodka", "rhum", "gin", "cocktail"] },
+  { n: "Bière", k: 43, p: 0.5, c: 3.6, f: 0, u: 250, x: 1, a: ["biere"] },
+  { n: "Vin", k: 85, p: 0.1, c: 2.6, f: 0, u: 125, x: 1, a: ["vin"] },
+  { n: "Alcool fort", k: 230, p: 0, c: 0, f: 0, u: 40, x: 1, a: ["whisky", "vodka", "rhum", "gin", "cocktail"] },
 ];
