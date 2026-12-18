@@ -977,8 +977,11 @@ const apiReq = (content, { format, max = 6000 } = {}) => ({
 function apiErr(e) {
   if (e?.code && !e?.status) return e;
   const is = n => SDK?.[n] && e instanceof SDK[n];
-  const code = is("AuthenticationError") || is("PermissionDeniedError") ? "bad_key" : is("RateLimitError") ? "rate_limited" : is("APIConnectionError") ? "offline" : is("BadRequestError") ? "bad_request" : "api";
-  return Object.assign(new Error(e?.error?.error?.message || e?.message || "api"), { code, status: e?.status });
+  const msg = e?.error?.error?.message || e?.message || "api", ec = e?.error?.error?.details?.error_code;
+  // Crédits épuisés (400) ; limite de dépense fixée par l'utilisateur (400) ; plafond du palier atteint (429 sans retry-after).
+  const code = /credit balance is too low/i.test(msg) ? "no_credit" : ec === "enforced_spend_limit_reached" || /reached your (specified )?(workspace )?API usage limits/i.test(msg) ? "spend_limit"
+    : is("AuthenticationError") || is("PermissionDeniedError") ? "bad_key" : is("RateLimitError") ? "rate_limited" : is("APIConnectionError") ? "offline" : is("BadRequestError") ? "bad_request" : "api";
+  return Object.assign(new Error(msg), { code, status: e?.status });
 }
 function apiText(msg) {
   if (msg.stop_reason === "refusal") throw Object.assign(new Error("refusal"), { code: "refusal" });
@@ -1008,6 +1011,8 @@ function aiBoot() { if (!window.claude && apiKey()) Host.sample = apiSample; }
 function aiWhy(e) {
   return { bad_key: "Clé refusée par Anthropic. Vérifie-la ou crées-en une nouvelle.", rate_limited: "Trop de demandes d'un coup. Réessaie dans une minute.", offline: "Pas de réseau. Réessaie une fois connecté.",
     refusal: "Claude a refusé cette demande.", too_long: "Réponse trop longue, coupée. Reformule plus court.", no_key: "Aucune clé API sur ce téléphone.",
+    no_credit: "Plus de crédit sur ton compte Anthropic. Recharge sur platform.claude.com, menu Billing.",
+    spend_limit: "Limite de dépense du mois atteinte. L'IA reprend le 1er du mois, ou monte la limite dans la console Anthropic.",
     bad_request: "Anthropic refuse la demande : " + String(e?.message || "").slice(0, 140), not_granted: "Pas d'accord pour Claude." }[e?.code] || "Claude n'a pas répondu. Réessaie.";
 }
 // Sorties de l'IA par zone : survivent aux rafraîchissements de l'écran, s'affichent en direct pendant la réponse.
