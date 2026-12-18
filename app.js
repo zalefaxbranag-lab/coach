@@ -3,14 +3,17 @@ import { DEMO_PLAN, FOODS } from "./data.js";
 /* ================= Outils ================= */
 const pad = n => String(n).padStart(2, "0");
 const keyOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const today = () => keyOf(new Date());
+// La journée change à 4 h du matin, pas à minuit : à 0 h 40, tu notes encore sur la veille.
+const DAY_START = 4;
+const today = () => keyOf(new Date(Date.now() - DAY_START * 36e5));
 const dOf = k => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d, 12); };
 const addDays = (k, n) => { const d = dOf(k); d.setDate(d.getDate() + n); return keyOf(d); };
 const diffDays = (a, b) => Math.round((dOf(b) - dOf(a)) / 864e5);
 const dow = k => dOf(k).getDay();
 const nowHM = () => { const d = new Date(); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
 const hm = s => { const [h, m] = String(s || "0:0").split(":"); return (+h || 0) * 60 + (+m || 0); };
-const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() + (d.getHours() < DAY_START ? 1440 : 0); };
+const tOrd = t => { const v = hm(t); return v < DAY_START * 60 ? v + 1440 : v; }; // 0 h 30 se range après 23 h
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nb = s => esc(s).replace(/ (?=(h|g|kg|min|%)(\s|$))/g, "&nbsp;");
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -49,7 +52,15 @@ let S = (() => { try { return migrate(JSON.parse(LS.get(KEY))); } catch (e) { re
 let PLAN = S.plan || DEMO_PLAN;
 let planSrc = S.plan ? "local" : "demo";
 let locked = false, hasEnc = false;
-const day = (k = today()) => (S.days[k] ||= blankDay());
+// Jour affiché : aujourd'hui, ou un jour passé que l'utilisateur corrige.
+let sel = null;
+// Repas noté sur un jour passé : l'heure du premier repas prévu pas encore noté, sinon 20 h.
+const pastTime = (k = cur()) => { const d = peek(k); return dayPlan(k).meals.find(x => !d.meals.some(y => y.planId === x.id))?.time || "20:00"; };
+const mealTime = planT => past() ? planT || pastTime() : planT && hm(planT) <= nowMin() ? planT : nowHM();
+function setDay(k) { const t = today(); if (!k || k > t) k = t; sel = k === t ? null : k; openDay = null; render(); window.scrollTo(0, 0); }
+const cur = () => sel && sel < today() ? sel : today();
+const past = () => cur() !== today();
+const day = (k = cur()) => (S.days[k] ||= blankDay());
 const peek = k => S.days[k] || blankDay();
 
 /* ================= Hôte : téléphone seul ou dans Claude ================= */
@@ -151,9 +162,9 @@ function sessionFor(k) {
   else pd = days.find(x => x.dow === wd) || days.find(x => x.dow > wd) || days[0];
   return { pd, done: false, rest: !days.some(x => x.dow === wd) };
 }
-function history(name, wid) { return Object.keys(S.days).sort().map(k => ({ k, sets: S.days[k].sets.filter(s => s.ex === name && (!wid || s.wid !== wid)) })).filter(x => x.sets.length); }
-const lastSession = (name, wid) => { const h = history(name, wid); return h[h.length - 1] || null; };
-function best(name, wid) { let b = null; for (const { k, sets } of history(name, wid)) for (const s of sets) if (!b || s.kg > b.kg || (s.kg === b.kg && s.reps > b.reps)) b = { ...s, k }; return b; }
+function history(name, wid, before) { return Object.keys(S.days).sort().filter(k => !before || k < before).map(k => ({ k, sets: S.days[k].sets.filter(s => s.ex === name && (!wid || s.wid !== wid)) })).filter(x => x.sets.length); }
+const lastSession = (name, wid, before) => { const h = history(name, wid, before); return h[h.length - 1] || null; };
+function best(name, wid, before) { let b = null; for (const { k, sets } of history(name, wid, before)) for (const s of sets) if (!b || s.kg > b.kg || (s.kg === b.kg && s.reps > b.reps)) b = { ...s, k }; return b; }
 const score = s => s.kg > 0 ? s.kg * (1 + s.reps / 30) : s.reps;
 function stalled(name) { const h = history(name).slice(-4).map(x => Math.max(...x.sets.map(score))); return h.length === 4 && Math.max(h[1], h[2], h[3]) <= h[0]; }
 
@@ -297,7 +308,7 @@ function foodTips(k) {
   if (isToday && post && !eaten(post.id) && trained) tips.push({ k: "warn", t: `<b>Repas après la salle : obligatoire.</b> ${esc(post.items)}.` });
   const ban = PLAN.habits.find(h => h.id === "noenergy");
   if (ban && (!ban.until || k <= ban.until) && d.meals.some(x => /boisson energisante/.test(x.food || norm(x.name)))) tips.push({ k: "warn", t: "Monster ou Celsius noté : c'est la première piste pour ta fatigue. Un café avant 15 h à la place." });
-  if (d.meals.some(x => /^cafe/.test(x.food || norm(x.name)) && hm(x.time) >= 15 * 60)) tips.push({ k: "warn", t: "Café après 15 h : il coûte environ 45 min de sommeil. Demain, avant 15 h." });
+  if (d.meals.some(x => /^cafe/.test(x.food || norm(x.name)) && tOrd(x.time) >= 15 * 60)) tips.push({ k: "warn", t: "Café après 15 h : il coûte environ 45 min de sommeil. Demain, avant 15 h." });
   if (d.meals.some(x => x.ecart && x.kind !== "cheat")) tips.push({ k: "info", t: "Écart noté. Pas de panique : reprends le plan au prochain repas, sans compenser." });
   const cheat = PLAN.nutrition.cheat;
   if (cheat && weekCheats(k) > cheat.perWeek) tips.push({ k: "warn", t: `Déjà ${weekCheats(k)} tacos ou burgers cette semaine : la limite, c'est ${cheat.perWeek}.` });
@@ -339,39 +350,60 @@ function analysis() {
 }
 
 /* ================= Séance : logique ================= */
-function startWorkout(dayId, form = "ok") {
-  const k = today(), pd = progDays().find(d => d.id === dayId); if (!pd) return;
-  if (peek(k).workout) { toast("Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
+const exT = e => ({ rest: e.rest || 90, inc: e.inc ?? 2.5, unit: e.unit || "", rir: e.rir || "", cue: e.cue || "", perHand: !!e.perHand, muscle: e.muscle || "" });
+function startWorkout(dayId, form = "ok", after = false) {
+  const k = cur(), back = k < today(), late = back || after, pd = progDays().find(d => d.id === dayId); if (!pd) return;
+  if (peek(k).workout) { toast(late ? "Séance déjà notée ce jour-là : touche Corriger." : "Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
   unlockAudio();
   const wid = uid();
   const exs = pd.exercises.map(e => {
-    const rec = S.next[e.name], prev = lastSession(e.name);
+    const rec = back ? null : S.next[e.name], prev = lastSession(e.name, null, k);
     const sets = exSets(e, k).slice(0, deloadOn(k) ? Math.max(1, exSets(e, k).length - 1) : undefined).map((s, i) => {
       const r = rec?.sets?.[i], p = prev?.sets[i] || prev?.sets[prev.sets.length - 1];
       return { id: uid(), min: s.min, max: s.max, kg: r?.kg ?? p?.kg ?? s.kg ?? 0, reps: r?.reps ?? p?.reps ?? s.max, done: false };
     });
-    return { name: e.name, alt: e.alt || "", useAlt: false, t: { rest: e.rest || 90, inc: e.inc ?? 2.5, unit: e.unit || "", rir: e.rir || "", cue: e.cue || "", perHand: !!e.perHand, muscle: e.muscle || "" }, sets };
+    return { name: e.name, alt: e.alt || "", useAlt: false, t: exT(e), sets };
   });
-  act(null, () => { S.active = { v3: 1, id: wid, k, dayId, name: pd.name, start: Date.now(), cur: 0, warm: false, fin: {}, exs, form, deload: deloadOn(k) }; S.rest = null; tab = "gym"; });
+  act(null, () => { S.active = { v3: 1, id: wid, k, dayId, name: pd.name, start: Date.now(), cur: 0, warm: false, fin: {}, exs, form, deload: deloadOn(k), ...(late ? { late: true } : {}) }; S.rest = null; tab = "gym"; });
   window.scrollTo(0, 0);
-  toast(deloadOn(k) ? "Semaine allégée : une série de moins partout." : form === "top" ? "En forme : vise le haut de la fourchette, sans toucher à la réserve. 🔥" : form === "vide" ? "Séance normale, en gardant ta réserve. Je surveille." : "C'est parti. Bonne séance 💪");
+  toast(back ? `Séance du ${longDate(k).toLowerCase()} : touche ✓ sur chaque série faite.` : late ? "Touche ✓ sur chaque série faite, puis Enregistrer." : deloadOn(k) ? "Semaine allégée : une série de moins partout." : form === "top" ? "En forme : vise le haut de la fourchette, sans toucher à la réserve. 🔥" : form === "vide" ? "Séance normale, en gardant ta réserve. Je surveille." : "C'est parti. Bonne séance 💪");
 }
 const exName = e => e.useAlt && e.alt ? e.alt : e.name;
-function curIndex() { const a = S.active; if (a.exs[a.cur]?.sets.some(s => !s.done)) return a.cur; const i = a.exs.findIndex(e => e.sets.some(s => !s.done)); return i < 0 ? a.cur : i; }
+// Rouvre une séance terminée pour corriger charges, répétitions, séries oubliées.
+function reopenWorkout(k) {
+  const d = peek(k), w = d.workout; if (!w || S.active) return;
+  const pd = progDays().find(x => x.id === w.dayId), byI = (a, b) => (a.i ?? 0) - (b.i ?? 0) || (a.t || 0) - (b.t || 0);
+  const used = new Set(), exs = [];
+  for (const e of pd?.exercises || []) {
+    const mine = d.sets.filter(s => s.ex === e.name || (e.alt && s.ex === e.alt)).sort(byI), plan = exSets(e, k);
+    mine.forEach(s => used.add(s.id));
+    exs.push({ name: e.name, alt: e.alt || "", useAlt: !!e.alt && mine.some(s => s.ex === e.alt), t: exT(e), sets: Array.from({ length: Math.max(plan.length, mine.length) }, (_, i) => {
+      const s = mine[i], p = plan[i] || plan[plan.length - 1];
+      return s ? { id: s.id, min: p.min, max: p.max, kg: s.kg, reps: s.reps, done: true, t: s.t } : { id: uid(), min: p.min, max: p.max, kg: mine[mine.length - 1]?.kg ?? p.kg ?? 0, reps: p.max, done: false };
+    }) });
+  }
+  for (const name of [...new Set(d.sets.filter(s => !used.has(s.id)).map(s => s.ex))]) exs.push({ name, alt: "", useAlt: false, t: exT({}), sets: d.sets.filter(s => s.ex === name).sort(byI).map(s => ({ id: s.id, min: 8, max: 12, kg: s.kg, reps: s.reps, done: true, t: s.t })) });
+  const wid = d.sets.find(s => s.wid)?.wid || uid();
+  act(null, () => { S.active = { v3: 1, id: wid, k, dayId: w.dayId, name: w.name, start: w.start || Date.now(), cur: 0, warm: !!w.warm, fin: { ...(w.fin || {}) }, exs, form: w.form || "ok", deload: deloadOn(k), edit: { workout: w, sets: d.sets.slice() } }; S.rest = null; tab = "gym"; });
+  window.scrollTo(0, 0);
+  toast("Corrige ce que tu veux, puis touche Enregistrer.");
+}
+function curIndex() { const a = S.active; if (a.edit && a.exs[a.cur]) return a.cur; if (a.exs[a.cur]?.sets.some(s => !s.done)) return a.cur; const i = a.exs.findIndex(e => e.sets.some(s => !s.done)); return i < 0 ? a.cur : i; }
 function toggleSet(ei, si) {
   const a = S.active, ex = a.exs[ei], st = ex.sets[si], name = exName(ex);
   unlockAudio();
   if (st.done) { act("Série annulée", () => { st.done = false; st.pr = false; const d = day(a.k); d.sets = d.sets.filter(x => x.id !== st.id); S.rest = null; }); return; }
   undoSnap = JSON.stringify(S);
-  const b = best(name, a.id), pr = !!b && (st.kg > b.kg || (st.kg === b.kg && st.reps > b.reps));
+  const b = best(name, a.id, a.k), pr = !!b && (st.kg > b.kg || (st.kg === b.kg && st.reps > b.reps));
   st.done = true; st.t = Date.now(); st.pr = pr;
   day(a.k).sets.push({ id: st.id, ex: name, reps: st.reps, kg: st.kg, t: st.t, wid: a.id, i: si });
   if (ex.sets.every(s => s.done)) { const ni = a.exs.findIndex(e => e.sets.some(s => !s.done)); if (ni >= 0) a.cur = ni; } else a.cur = ei;
   const finished = a.exs.every(e => e.sets.every(s => s.done));
-  S.rest = finished ? null : { until: Date.now() + ex.t.rest * 1000, total: ex.t.rest, beeped: false };
+  const after = a.late || a.edit; // saisie après coup : pas de minuteur de repos
+  S.rest = finished || after ? null : { until: Date.now() + ex.t.rest * 1000, total: ex.t.rest, beeped: false };
   save(); render();
   if (pr) { confetti(); toast(`🏆 Record sur ${name} : ${fmt(st.kg)} kg × ${st.reps}`); }
-  else toast(finished ? "Dernière série ! Termine ta séance." : `Série validée · repos ${restTxt(ex.t.rest)}`, true);
+  else toast(finished ? (after ? "Tout est noté. Touche Enregistrer." : "Dernière série ! Termine ta séance.") : after ? "Série notée" : `Série validée · repos ${restTxt(ex.t.rest)}`, true);
 }
 function recommend(ex) {
   const done = ex.sets.filter(s => s.done); if (!done.length) return null;
@@ -399,20 +431,25 @@ function finishWorkout() {
   const sets = a.exs.flatMap(e => e.sets.filter(s => s.done).map(s => ({ ...s, ex: exName(e) })));
   const prs = [...new Set(sets.filter(s => s.pr).map(s => s.ex))];
   const recs = a.exs.map(e => ({ name: exName(e), r: recommend(e) })).filter(x => x.r);
-  const summary = { name: a.name, k: a.k, dur: Date.now() - a.start, sets: sets.length, volume: sum(sets, s => s.reps * s.kg), prs, recs };
+  const old = a.edit?.workout, late = !!(a.late || old?.late);
+  const start = old ? old.start : late ? null : a.start, end = old ? old.end : late ? null : Date.now();
+  const later = name => Object.keys(S.days).some(k => k > a.k && S.days[k].sets.some(s => s.ex === name));
+  const latest = !Object.keys(S.days).some(k => k > a.k && S.days[k].workout);
+  const summary = { name: a.name, k: a.k, dur: start && end ? end - start : null, sets: sets.length, volume: sum(sets, s => s.reps * s.kg), prs, recs, edit: !!a.edit, late };
   act(null, () => {
-    recs.forEach(x => { S.next[x.name] = { sets: x.r.sets, tip: x.r.tip }; });
+    recs.forEach(x => { if (!later(x.name)) S.next[x.name] = { sets: x.r.sets, tip: x.r.tip }; }); // une vieille séance ne remplace pas la consigne d'une plus récente
     const d = day(a.k); d.done = true;
-    d.workout = { dayId: a.dayId, name: a.name, start: a.start, end: Date.now(), volume: summary.volume, sets: summary.sets, fin: a.fin, warm: a.warm, form: a.form || "ok" };
-    S.active = null; S.rest = null; S.lastSummary = summary; tab = "today";
+    d.workout = { dayId: a.dayId, name: a.name, start, end, volume: summary.volume, sets: summary.sets, fin: a.fin, warm: a.warm, form: a.form || "ok", ...(late ? { late: true } : {}) };
+    S.active = null; S.rest = null; if (latest) S.lastSummary = summary; tab = "today";
   });
   summary.stalled = recs.map(x => x.name).filter(stalled);
-  showSummary(summary, true);
+  showSummary(summary, !a.edit);
 }
+let sumShown = null;
 function showSummary(s, party) {
-  const post = dayPlan(s.k || today()).meals.find(m => m.post);
-  sheet(`<h3>Séance terminée</h3>
-  <div class="kpis"><div class="card"><div class="num">${Math.max(1, Math.round(s.dur / 60000))}<span class="sm mut"> min</span></div><div class="lbl">durée</div></div>
+  const post = dayPlan(s.k || today()).meals.find(m => m.post); sumShown = s;
+  sheet(`<h3>${s.edit ? "Séance corrigée" : s.late ? "Séance notée" : "Séance terminée"}</h3>${s.k && s.k !== today() ? `<div class="lbl" style="margin:-6px 2px 12px">${longDate(s.k)}</div>` : ""}
+  <div class="kpis"><div class="card"><div class="num">${s.dur ? Math.max(1, Math.round(s.dur / 60000)) : "—"}<span class="sm mut"> min</span></div><div class="lbl">durée</div></div>
   <div class="card"><div class="num">${s.sets}</div><div class="lbl">séries</div></div><div class="card"><div class="num">${int(s.volume)}</div><div class="lbl">kg soulevés</div></div></div>
   ${s.prs.length ? note("ok", `<b>${plural(s.prs.length, "record")}</b> : ${s.prs.map(esc).join(", ")}`, I.trophy) : ""}
   ${(s.stalled || []).length ? note("warn", `<b>Rien ne bouge depuis 3 séances</b> sur ${s.stalled.map(esc).join(", ")}. Vérifie sommeil, repas et repos avant de changer l'exercice.`) : ""}
@@ -557,12 +594,12 @@ function xpPop(n) { const el = document.getElementById("xpPop"); if (!el) return
 
 /* ---------- Vues : progression ---------- */
 function progressCard() {
-  const lv = level(), st = streak(), sc = dayScore(today()), need = Math.max(0, 70 - sc.total);
+  const k = cur(), lv = level(), st = streak(), sc = dayScore(k), need = Math.max(0, 70 - sc.total);
   return `<button class="card tap prog" data-act="bilan" data-b="d" style="text-align:left">
     ${kcalRing(lv.pct, 64, 7, `<span class="num lvn">${lv.n}</span>`)}
     <div class="grow"><div class="row" style="gap:8px"><span class="b">Niveau ${lv.n} · ${esc(lv.title)}</span></div>
       <div class="xs mut" style="margin-top:2px">${int(lv.xp - lv.lo)} / ${int(lv.hi - lv.lo)} XP pour le niveau ${lv.n + 1}</div>
-      <div class="sm" style="margin-top:6px">Score du jour <b class="num" style="font-size:18px;color:${gradeCol(sc.total)}">${sc.total}</b><span class="mut">/100${need ? ` · encore ${need} pour valider` : " · journée validée ✓"}</span></div></div>
+      <div class="sm" style="margin-top:6px">${past() ? `Score du ${dOf(k).toLocaleDateString("fr-FR", { weekday: "long" })}` : "Score du jour"} <b class="num" style="font-size:18px;color:${gradeCol(sc.total)}">${sc.total}</b><span class="mut">/100${need ? (past() ? ` · il manquait ${need}` : ` · encore ${need} pour valider`) : " · journée validée ✓"}</span></div></div>
     <div class="streak ${st.n ? "on" : ""}">${I.flame}<b class="num">${st.n}</b><span>${st.n > 1 ? "jours" : "jour"}</span></div></button>`;
 }
 function periodOf(kind, off) {
@@ -701,7 +738,8 @@ function photoViewSheet(id) {
 function formSheet(id) {
   sheet(`<h3>Comment tu te sens ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Je cale ta séance là-dessus.</p>
   <div class="forms">${[["vide", "Vidé", "😮‍💨"], ["ok", "Normal", "🙂"], ["top", "En forme", "🔥"]].map(([f, l, e]) => `<button class="formb" data-act="startForm" data-id="${id}" data-f="${f}"><span class="emo">${e}</span>${l}</button>`).join("")}</div>
-  ${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(S.deload.to)} : une série de moins partout.`)}` : ""}`);
+  ${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(S.deload.to)} : une série de moins partout.`)}` : ""}
+  <div style="height:14px"></div><button class="cta soft sm" data-act="startLate" data-id="${id}">${I.check} Déjà faite : la noter sans chrono</button>`);
 }
 function checkpointPopup() {
   if (locked || PLAN.demo) return;
@@ -727,32 +765,43 @@ function phaseChip(k) {
 }
 const header = (kicker, title, under = "") => `<div class="top"><div><div class="kicker">${kicker}</div><h1>${title}</h1>${under ? `<div style="margin-top:10px">${under}</div>` : ""}</div><div class="row" style="gap:8px"><button class="avatar" data-act="settings" aria-label="Réglages">${I.user}</button></div></div>`;
 function weekStrip(k) {
-  const mon = addDays(k, -((dOf(k).getDay() + 6) % 7)), L = ["L", "M", "M", "J", "V", "S", "D"];
-  return `<div class="week">${L.map((l, i) => { const dk = addDays(mon, i), planned = progDays().some(x => x.dow === dow(dk)); return `<div class="wd ${dk === k ? "today" : ""} ${peek(dk).workout ? "done" : planned ? "plan" : ""}">${l}<b>${dOf(dk).getDate()}</b><i></i></div>`; }).join("")}</div>`;
+  const t = today(), mon = addDays(k, -((dOf(k).getDay() + 6) % 7)), L = ["L", "M", "M", "J", "V", "S", "D"];
+  return `<div class="week">${L.map((l, i) => { const dk = addDays(mon, i), planned = progDays().some(x => x.dow === dow(dk));
+    return `<button class="wd ${dk === k ? "today" : ""} ${dk === t && dk !== k ? "now" : ""} ${peek(dk).workout ? "done" : planned ? "plan" : ""}" data-act="pickDay" data-k="${dk}" ${dk > t ? "disabled" : ""} aria-label="${longDate(dk)}">${l}<b>${dOf(dk).getDate()}</b><i></i></button>`; }).join("")}</div>`;
+}
+function dayBar(k) {
+  const p = k !== today(), h = new Date().getHours();
+  const sub = p ? "Jour passé · tout ce que tu notes va ici" : h < DAY_START ? `Aujourd'hui · ta journée finit à ${DAY_START} h` : "Aujourd'hui";
+  return `<div class="dbar ${p ? "past" : ""}"><div class="row" style="gap:8px"><button class="round" data-act="dayNav" data-n="-1" aria-label="Jour précédent">‹</button>
+    <label class="dmid"><span class="b">${longDate(k)}</span><span class="xs ${p ? "wtx" : "mut"}">${sub}</span><input type="date" id="dayIn" value="${k}" max="${today()}" aria-label="Choisir un jour"></label>
+    <button class="round" data-act="dayNav" data-n="1" ${p ? "" : "disabled"} aria-label="Jour suivant">›</button></div>
+    ${p ? `<button class="btn back" data-act="dayToday">Revenir à aujourd'hui</button>` : ""}</div>`;
 }
 function sessionHero(k) {
-  const a = S.active;
-  if (a) { const n = sum(a.exs, e => e.sets.filter(s => s.done).length), t = sum(a.exs, e => e.sets.length);
-    return `<div class="card hero live"><div class="lbl">${a.deload ? "Semaine allégée · " : ""}Séance en cours · <span id="elapsed2">${mmss((Date.now() - a.start) / 1000)}</span></div><h3>${esc(a.name)}</h3><div class="chips"><span class="chip ghost">${n}/${t} séries</span></div><button class="cta" data-act="go" data-t="gym">${I.play} Reprendre</button></div>`; }
+  const a = S.active, p = k !== today();
+  if (a) { const n = sum(a.exs, e => e.sets.filter(s => s.done).length), t = sum(a.exs, e => e.sets.length), after = a.edit || a.late;
+    return `<div class="card hero live"><div class="lbl">${a.deload ? "Semaine allégée · " : ""}${after ? `${a.edit ? "Correction" : "Saisie"} en cours · ${shortDate(a.k)}` : `Séance en cours · <span id="elapsed2">${mmss((Date.now() - a.start) / 1000)}</span>`}</div><h3>${esc(a.name)}</h3><div class="chips"><span class="chip ghost">${n}/${t} séries</span></div><button class="cta" data-act="go" data-t="gym">${I.play} Reprendre</button></div>`; }
   const s = sessionFor(k); if (!s.pd) return "";
   if (s.done) { const w = peek(k).workout;
-    return `<div class="card hero done"><div class="lbl">Séance faite ✓</div><h3>${esc(s.pd.name)}</h3><div class="chips"><span class="chip ok">${small(I.check, 14)} ${w.sets} séries</span><span class="chip">${int(w.volume)} kg</span><span class="chip">${Math.max(1, Math.round((w.end - w.start) / 60000))} min</span></div>${S.lastSummary ? `<button class="cta soft sm" data-act="lastSummary">Voir le bilan</button>` : ""}</div>`; }
+    return `<div class="card hero done"><div class="lbl">${p ? "Séance faite ce jour-là ✓" : "Séance faite ✓"}</div><h3>${esc(s.pd.name)}</h3><div class="chips"><span class="chip ok">${small(I.check, 14)} ${w.sets} séries</span><span class="chip">${int(w.volume)} kg</span>${w.start && w.end ? `<span class="chip">${Math.max(1, Math.round((w.end - w.start) / 60000))} min</span>` : ""}</div>
+      <div class="row" style="gap:8px">${!p && S.lastSummary?.k === k ? `<button class="cta soft sm" data-act="lastSummary">Voir le bilan</button>` : ""}<button class="cta soft sm" data-act="reopen">Corriger la séance</button></div></div>`; }
   const meta = `<div class="chips"><span class="chip ghost">${plural(s.pd.exercises.length, "exercice")}</span><span class="chip ghost">${totalSets(s.pd, k)} séries</span>${s.pd.duration ? `<span class="chip ghost">${esc(s.pd.duration)}</span>` : ""}</div>`;
+  if (p) return `<div class="card hero ${s.rest ? "rest" : ""}"><div class="lbl">${s.rest ? "Jour de repos ce jour-là" : "Séance prévue ce jour-là"}</div><h3>${s.rest ? "Rien de noté." : esc(s.pd.name)}</h3><p class="sm ${s.rest ? "mut" : ""}" style="margin:-4px 0 14px;${s.rest ? "" : "color:#fff;opacity:.92"}">Tu l'as faite et pas notée ? Note tes séries maintenant, sans chrono.</p><button class="cta ${s.rest ? "soft sm" : ""}" data-act="go" data-t="gym">${I.plus} Noter une séance</button></div>`;
   if (s.rest) return `<div class="card hero rest"><div class="lbl">Jour de repos</div><h3>Récupère.</h3><p class="mut sm" style="margin:-4px 0 14px">Prochaine séance : <b style="color:var(--ink)">${esc(s.pd.name)}</b>. Les muscles grandissent maintenant.</p><button class="cta soft sm" data-act="start" data-id="${s.pd.id}">La faire quand même</button></div>`;
   return `<div class="card hero"><div class="lbl">${deloadOn(k) ? "Semaine allégée · une série de moins" : "Séance du jour"}</div><h3>${esc(s.pd.name)}</h3>${meta}<button class="cta" data-act="start" data-id="${s.pd.id}">${I.play} Commencer</button></div>`;
 }
 function mealInput(big) {
-  const ai = !!Host.sample;
-  return `<div class="say"><textarea id="mealText" rows="1" placeholder="${big ? "Ex. 200 g de poulet et du riz" : "J'ai mangé…"}" enterkeyhint="send" aria-label="Ce que tu as mangé"></textarea>
+  const ai = !!Host.sample, p = past();
+  return `<div class="say"><textarea id="mealText" rows="1" placeholder="${p ? `Mangé ce ${dOf(cur()).toLocaleDateString("fr-FR", { weekday: "long" })}…` : big ? "Ex. 200 g de poulet et du riz" : "J'ai mangé…"}" enterkeyhint="send" aria-label="Ce que tu as mangé"></textarea>
   ${Host.dict ? `<button class="send mic ${dictating ? "on" : ""}" data-act="dictate" aria-label="Dicter">${I.mic}</button>` : ""}
   <button class="send" data-act="mealSubmit" aria-label="Ajouter">${busy ? '<span class="spin"></span>' : I.send}</button></div>
-  ${big ? `<div class="hint">${ai ? I.spark : I.mic}${ai ? (Host.sample.api ? `${AI_NAME} analyse ce que tu écris ou dictes (micro du clavier).` : "Claude analyse ce que tu écris, avec ton abonnement.") : "Touche le micro du clavier pour dicter. Analyse sur le téléphone."}</div>` : ""}`;
+  ${p ? `<div class="hint wtx">${I.clock}Va sur le ${longDate(cur()).toLowerCase()}. Donne l'heure si tu l'as (« à 13 h »).</div>` : big ? `<div class="hint">${ai ? I.spark : I.mic}${ai ? (Host.sample.api ? `${AI_NAME} analyse ce que tu écris ou dictes (micro du clavier).` : "Claude analyse ce que tu écris, avec ton abonnement.") : "Touche le micro du clavier pour dicter. Analyse sur le téléphone."}</div>` : ""}`;
 }
 function viewToday() {
-  const k = today(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal;
-  const tips = foodTips(k), rem = PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
+  const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal;
+  const tips = foodTips(k), rem = p ? [] : PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
   const adv = S.ui.advice?.k === k ? S.ui.advice.t : "";
-  return header(longDate(k), PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + installCard() + weekStrip(k) + sessionHero(k) + progressCard() + `
+  return header(p ? "Correction" : "Aujourd'hui", p ? "Jour passé" : PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + (p ? "" : installCard()) + dayBar(k) + weekStrip(k) + sessionHero(k) + progressCard() + `
   ${Host.note ? note("warn", esc(Host.note)) + '<div style="height:12px"></div>' : ""}
   <button class="card tap" data-act="go" data-t="food" style="text-align:left">
     <div class="row" style="gap:18px;align-items:center">${kcalRing(m.kcal / dp.kcal, 112, 12, `<span class="num" style="font-size:30px">${int(Math.abs(left))}</span><span class="xs mut b" style="margin-top:3px">${left >= 0 ? "kcal restantes" : "kcal en trop"}</span>`)}
@@ -763,36 +812,38 @@ function viewToday() {
   <h2>Tes habitudes <small>${hs.filter(h => habitDone(h, k)).length}/${hs.length}</small></h2>
   <div class="tiles">${hs.map(h => `<button class="tile ${habitDone(h, k) ? "on" : ""}" data-act="habit" data-id="${h.id}"><span class="ic">${habitDone(h, k) ? I.check : I[h.icon] || I.check}</span>${nb(h.label)}</button>`).join("")}</div>
   ${rem.length ? `<h2>Rappels</h2>${rem.map(r => note("info", esc(r.text), /photo/i.test(r.text) ? I.camera : I.bell)).join("")}` : ""}
-  ${Host.sample ? `<div style="height:16px"></div><button class="cta soft" data-act="askCoach">${I.spark} Demander au coach</button>` : ""}`;
+  ${Host.sample && !p ? `<div style="height:16px"></div><button class="cta soft" data-act="askCoach">${I.spark} Demander au coach</button>` : ""}`;
 }
 function viewGym() {
   if (S.active) return viewLive();
-  const k = today(), s = sessionFor(k), nextId = !s.done ? s.pd?.id : null;
-  return header(esc(PLAN.program.name), "Séances") + progDays().map(pd => {
+  const k = cur(), p = past(), s = sessionFor(k), nextId = !s.done ? s.pd?.id : null, wd = dOf(k).toLocaleDateString("fr-FR", { weekday: "long" });
+  if (s.done) return header(esc(PLAN.program.name), "Séances") + dayBar(k) + sessionHero(k) + (p ? "" : `<p class="sm mut" style="margin:0 4px 14px">Séance du jour faite. La suivante apparaît demain.</p>`) + (S.lastSummary && !p ? `<button class="cta soft sm" data-act="lastSummary">Revoir la dernière séance</button>` : "");
+  return header(esc(PLAN.program.name), "Séances") + dayBar(k) + (p ? note("info", `Choisis la séance faite ce ${wd}, puis touche ✓ sur chaque série. Pas de chrono, pas de repos : juste la saisie.`) + '<div style="height:12px"></div>' : "") + progDays().map(pd => {
     const isNext = pd.id === nextId, open = openDay === pd.id || (openDay == null && isNext);
     return `<div class="card day ${isNext ? "next" : ""}"><button class="head" style="width:100%" data-act="openDay" data-id="${pd.id}"><span class="dnum"><b>${["D", "L", "M", "M", "J", "V", "S"][pd.dow] ?? "•"}</b><span>${["dim", "lun", "mar", "mer", "jeu", "ven", "sam"][pd.dow] || ""}</span></span>
-      <span class="grow" style="text-align:left"><span class="t" style="display:block">${esc(pd.name)}</span><span class="sm mut">${plural(pd.exercises.length, "exercice")} · ${totalSets(pd, k)} séries${pd.duration ? " · " + esc(pd.duration) : ""}</span></span>${isNext ? '<span class="chip acc">À faire</span>' : ""}</button>
+      <span class="grow" style="text-align:left"><span class="t" style="display:block">${esc(pd.name)}</span><span class="sm mut">${plural(pd.exercises.length, "exercice")} · ${totalSets(pd, k)} séries${pd.duration ? " · " + esc(pd.duration) : ""}</span></span>${isNext ? `<span class="chip acc">${p ? "Prévue" : "À faire"}</span>` : ""}</button>
       ${open ? `<div class="exl">${pd.exercises.map(e => { const nx = S.next[e.name], kg = nx?.sets?.[0]?.kg ?? exSets(e, k)[0].kg; return `<div class="exr"><span>${esc(e.name)}</span><span>${schemeOf(exSets(e, k), e.unit)}${kg ? ` · ${fmt(kg)} kg` : ""}</span></div>`; }).join("")}</div>
-      <div style="height:12px"></div><button class="cta ${isNext ? "acc" : "soft"} sm" data-act="start" data-id="${pd.id}">${I.play} Démarrer ${esc(pd.short || pd.name).toLowerCase()}</button>` : ""}</div>`;
+      <div style="height:12px"></div><button class="cta ${isNext ? "acc" : "soft"} sm" data-act="start" data-id="${pd.id}">${p ? `${I.plus} Noter ${esc(pd.short || pd.name).toLowerCase()} du ${wd}` : `${I.play} Démarrer ${esc(pd.short || pd.name).toLowerCase()}`}</button>` : ""}</div>`;
   }).join("") + `<details class="card"><summary class="row"><span class="grow b">${I.book.replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px;margin-right:8px"')}Les règles de ton coach</span><span class="mut">+</span></summary><div style="margin-top:10px">${PLAN.program.rules.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</div></details>
   ${S.lastSummary ? `<button class="cta soft sm" data-act="lastSummary">Revoir la dernière séance</button>` : ""}`;
 }
 function viewLive() {
-  const a = S.active, ci = curIndex(), done = sum(a.exs, e => e.sets.filter(s => s.done).length), tot = sum(a.exs, e => e.sets.length);
+  const a = S.active, ci = curIndex(), done = sum(a.exs, e => e.sets.filter(s => s.done).length), tot = sum(a.exs, e => e.sets.length), after = a.edit || a.late;
   const vol = sum(a.exs, e => sum(e.sets.filter(s => s.done), s => s.reps * s.kg));
   const pd = progDays().find(d => d.id === a.dayId) || { finish: [], warmup: "" };
   const fins = (pd.finish || []).map(id => ({ id, ...PLAN.program.finishers[id] })).filter(f => f.label);
-  return `<div class="live-head"><div class="row"><div class="grow"><div class="t">${esc(a.name)}</div><div class="row" style="gap:10px;margin-top:4px"><span class="timer" id="elapsed">${mmss((Date.now() - a.start) / 1000)}</span><span class="sm mut">${done}/${tot} séries · ${int(vol)} kg</span></div></div>
-    <button class="cta acc sm" style="width:auto;padding:0 18px" data-act="finish">Terminer</button></div>${bar(done / tot, GRAD)}</div>
+  return `<div class="live-head"><div class="row"><div class="grow"><div class="t">${esc(a.name)}</div><div class="row" style="gap:10px;margin-top:4px">${after ? `<span class="chip warn">${a.edit ? "Correction" : "Saisie"} · ${shortDate(a.k)}</span>` : `<span class="timer" id="elapsed">${mmss((Date.now() - a.start) / 1000)}</span>`}<span class="sm mut">${done}/${tot} séries · ${int(vol)} kg</span></div></div>
+    <button class="cta acc sm" style="width:auto;padding:0 18px" data-act="finish">${after ? "Enregistrer" : "Terminer"}</button></div>${bar(done / tot, GRAD)}</div>
   ${pd.warmup ? `<div class="card tight"><button class="check ${a.warm ? "on" : ""}" data-act="warm"><span class="box">${I.check}</span><span class="grow"><span class="b ct">Échauffement</span><span class="sm mut" style="display:block">${esc(pd.warmup)}</span></span></button></div>` : ""}
   ${a.exs.map((e, ei) => exCard(e, ei, ei === ci)).join("")}
   <button class="cta soft sm" data-act="addEx" style="margin-bottom:12px">${I.plus} Ajouter un exercice</button>
   ${fins.length ? `<div class="card"><div class="b" style="margin-bottom:4px">Après les poids</div>${fins.map(f => `<button class="check ${a.fin[f.id] ? "on" : ""}" data-act="fin" data-id="${f.id}"><span class="box">${I.check}</span><span class="grow"><span class="b ct">${esc(f.label)}</span><span class="sm mut" style="display:block">${esc(f.detail)}${f.short?.[dow(a.k)] ? " " + esc(f.short[dow(a.k)]) : ""}</span></span></button>`).join("")}</div>` : ""}
-  <button class="cta sm" style="background:none;color:var(--mut)" data-act="cancelWorkout">Abandonner la séance</button>`;
+  <button class="cta sm" style="background:none;color:var(--mut)" data-act="cancelWorkout">${a.edit ? "Annuler les modifications" : a.late ? "Abandonner la saisie" : "Abandonner la séance"}</button>
+  ${a.edit ? `<button class="cta sm" style="background:none;color:#FF6B6B" data-act="delWorkout">Supprimer cette séance</button>` : ""}`;
 }
 function exCard(e, ei, open) {
   const t = e.t, nd = e.sets.filter(s => s.done).length, name = exName(e), u = t.unit === "sec" ? "s" : "reps";
-  const prev = lastSession(name, S.active.id), b = best(name, S.active.id), nx = S.next[name];
+  const prev = lastSession(name, S.active.id, S.active.k), b = best(name, S.active.id, S.active.k), nx = S.active.late || S.active.edit ? null : S.next[name];
   const scheme = schemeOf(e.sets, t.unit), fin = nd === e.sets.length;
   if (!open) return `<button class="card ex tap ${fin ? "fin" : ""}" data-act="openEx" data-i="${ei}" style="text-align:left"><div class="row"><span class="idx">${fin ? small(I.check) : ei + 1}</span><div class="grow"><div class="b">${esc(name)}</div><div class="sm mut">${scheme}${e.sets[0].kg ? ` · ${fmt(e.sets[0].kg)} kg` : ""}</div></div><div class="dots">${e.sets.map(s => `<i class="${s.done ? "on" : ""}"></i>`).join("")}</div></div></button>`;
   const tip = nx?.tip || (prev ? null : "Première fois : cale une charge où tu gardes la réserve indiquée.");
@@ -815,12 +866,12 @@ function restHTML() {
   return `<div class="restbar" role="timer">${ring(1 - left / r.total, "#7DA2FF", 48, 5, "", "#ffffff14")}<div class="grow"><div class="xs mut b">Repos</div><div class="rt" id="restT">${mmss(left)}</div></div><button class="round" data-act="addRest" data-n="-15">−15</button><button class="round" data-act="addRest" data-n="15">+15</button><button class="round" data-act="skipRest">Passer</button></div>`;
 }
 function viewFood() {
-  const k = today(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal, now = nowMin();
+  const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal, now = p ? -1e4 : nowMin();
   const mode = S.ui.kcal || "left", tips = foodTips(k);
   const eatenBy = id => d.meals.find(x => x.planId === id);
-  const nextId = dp.meals.find(x => !eatenBy(x.id) && hm(x.time) + 90 >= now)?.id;
+  const nextId = p ? null : dp.meals.find(x => !eatenBy(x.id) && hm(x.time) + 90 >= now)?.id;
   const cheat = PLAN.nutrition.cheat;
-  return header(esc(dp.name), "Repas", phaseChip(k)) + (refeedOn(k) ? note("info", `Semaine de récupération : journée à ${int(dp.kcal)} kcal jusqu'au ${shortDate(S.refeed.to)}.`) + '<div style="height:12px"></div>' : "") + `
+  return header(esc(dp.name), "Repas", phaseChip(k)) + dayBar(k) + (refeedOn(k) ? note("info", `Semaine de récupération : journée à ${int(dp.kcal)} kcal jusqu'au ${shortDate(S.refeed.to)}.`) + '<div style="height:12px"></div>' : "") + `
   <div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="bignum" style="${left < 0 && mode === "left" ? "color:var(--warn)" : ""}">${int(mode === "left" ? Math.abs(left) : m.kcal)}</div><div class="lbl" style="margin-top:6px">${mode === "left" ? (left >= 0 ? `kcal restantes sur ${int(dp.kcal)}` : "kcal au-dessus du plan") : `kcal mangées sur ${int(dp.kcal)}`}</div></div>
     <div class="seg"><button class="${mode === "left" ? "on" : ""}" data-act="kcalMode" data-m="left">Reste</button><button class="${mode === "eaten" ? "on" : ""}" data-act="kcalMode" data-m="eaten">Mangé</button></div></div>
     <div style="margin-top:16px">${bar(m.kcal / dp.kcal, GRAD)}</div>
@@ -828,14 +879,14 @@ function viewFood() {
   ${mealInput(true)}
   <div class="quick">${["Café", "Créatine 5 g", "Pomme", "Banane", "Skyr 200 g", "Amandes 15 g", "Monster"].map(q => `<button class="pill" data-act="quick" data-q="${q}">${I.plus}${q}</button>`).join("")}</div>
   <h2>Ton coach</h2>${tips.slice(0, 4).map(t => note(t.k, t.t)).join("")}
-  <h2>Plan du jour <small>${int(dp.kcal)} kcal · ${dp.p} g P</small></h2>
+  <h2>${p ? "Plan de ce jour-là" : "Plan du jour"} <small>${int(dp.kcal)} kcal · ${dp.p} g P</small></h2>
   <div class="timeline">${dp.meals.map(x => { const e = eatenBy(x.id), late = !e && hm(x.time) + 90 < now;
     return `<div class="card meal ${e ? "eaten" : ""} ${x.id === nextId ? "nextm" : ""} ${late ? "late" : ""}"><div class="row"><span class="time">${hmTxt(x.time)}</span><span class="grow b">${esc(x.slot)}</span>${x.post && !e ? '<span class="chip warn">obligatoire</span>' : ""}${e ? `<span class="chip ok">${small(I.check, 14)} ${hmTxt(e.time)}</span>` : ""}</div>
     <div class="items">${esc(e?.kind === "cheat" ? "À la place : " + cheat.label.toLowerCase() : e?.swap ? e.swap : x.items)}${x.adj ? `<br><b style="color:var(--info)">${x.adj.map(esc).join(" · ")}</b>` : ""}<br><span class="num" style="color:var(--ink);font-size:16px">${int(e ? e.kcal : x.kcal)} kcal · ${fmt(e ? e.prot : x.p, 0)} g P</span></div>
     ${e ? "" : `<div class="btns"><button class="btn main" data-act="eatPlan" data-id="${x.id}">${I.check} Mangé</button>${PLAN.nutrition.swaps.some(s => s.meals.includes(x.id)) ? `<button class="btn" data-act="swapMeal" data-id="${x.id}">${I.swap} Remplacer</button>` : ""}${cheat && cheat.meal === x.id ? `<button class="btn" data-act="cheat" data-id="${x.id}">${esc(cheat.label)}</button>` : ""}</div>`}</div>`; }).join("")}</div>
   ${dp.note ? `<p class="sm mut" style="margin:-2px 4px 6px">${esc(dp.note)}</p>` : ""}
   <h2>Journal <small>${plural(d.meals.length, "entrée")}</small></h2>
-  <div class="list">${d.meals.length ? d.meals.slice().sort((a, b) => hm(a.time) - hm(b.time)).map(x => `<button class="log" data-act="editMeal" data-id="${x.id}"><span class="tm">${hmTxt(x.time)}</span><span class="grow"><span class="b" style="display:block">${esc(x.name)}${x.ecart ? ' <span class="chip warn" style="height:22px;padding:0 8px">écart</span>' : ""}</span><span class="sm mut">${int(x.kcal)} kcal · ${fmt(x.prot)} P · ${fmt(x.carbs)} G · ${fmt(x.fat)} L</span></span></button>`).join("") : `<div class="empty">Rien de noté. Coche un repas du plan ou écris ce que tu manges.</div>`}</div>
+  <div class="list">${d.meals.length ? d.meals.slice().sort((a, b) => tOrd(a.time) - tOrd(b.time)).map(x => `<button class="log" data-act="editMeal" data-id="${x.id}"><span class="tm">${hmTxt(x.time) || "—"}</span><span class="grow"><span class="b" style="display:block">${esc(x.name)}${x.ecart ? ' <span class="chip warn" style="height:22px;padding:0 8px">écart</span>' : ""}</span><span class="sm mut">${int(x.kcal)} kcal · ${fmt(x.prot)} P · ${fmt(x.carbs)} G · ${fmt(x.fat)} L</span></span></button>`).join("") : `<div class="empty">Rien de noté. Coche un repas du plan ou écris ce que tu manges.</div>`}</div>
   <button class="cta soft sm" data-act="manualMeal">${I.plus} Saisie manuelle</button>
   <details class="card" style="margin-top:12px"><summary class="row"><span class="grow b">Les règles du plan</span><span class="mut">+</span></summary><div style="margin-top:10px">${PLAN.nutrition.rules.concat(PLAN.nutrition.supps || []).map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}${PLAN.nutrition.intro ? `<div class="rule mut">${esc(PLAN.nutrition.intro)}</div>` : ""}</div></details>`;
 }
@@ -858,14 +909,16 @@ function viewTrack() {
     <p class="sm mut" style="margin-top:12px">${esc(A.ph.desc)}</p></div>` : ""}
   <div class="card"><div class="row" style="align-items:flex-start"><div class="grow"><div class="lbl">Poids · moyenne 7 jours</div><div class="bignum" style="font-size:52px">${A.a0 != null ? fmt(A.a0) : last ? fmt(last.kg) : "—"}<span class="sm mut b"> kg</span></div>
     <div class="sm" style="margin-top:6px">${A.loss1 != null ? `<span style="color:${A.loss1 >= 0 ? "var(--ok)" : "var(--warn)"}" class="b">${A.loss1 >= 0 ? "−" : "+"}${fmt(Math.abs(A.loss1), 2)} kg</span> <span class="mut">vs la semaine d'avant</span>` : `<span class="mut">${last ? `Dernière pesée : ${fmt(last.kg)} kg le ${shortDate(last.d)}` : "Aucune pesée pour l'instant"}</span>`}</div></div>
-    <button class="btn main" data-act="weight">${I.plus} Pesée</button></div>
+    <button class="btn main" data-act="weight" data-today="1">${I.plus} Pesée</button></div>
     <div style="margin-top:14px">${lineChart(pts, { avg: avgPts, target: tgt })}</div>
-    <p class="xs mut" style="margin-top:8px">${esc(PLAN.tracking.weigh)}</p></div>
+    <p class="xs mut" style="margin-top:8px">${esc(PLAN.tracking.weigh)}</p>
+    ${ws.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une pesée, en ajouter une oubliée +</summary><div class="list" style="margin-top:8px">${ws.slice(-14).reverse().map(w => `<button class="log" data-act="editWeight" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span><span class="num" style="font-size:17px">${fmt(w.kg)} kg</span></button>`).join("")}</div><button class="btn" style="margin-top:8px" data-act="weight" data-today="1" data-other="1">${I.plus} Pesée d'un autre jour</button></details>` : ""}</div>
   ${adaptCard()}
   ${rule ? `<div class="card"><div class="lbl" style="margin-bottom:8px">Ce que tu fais cette semaine</div>${note(rule.kcal ? "warn" : rule.wait ? "info" : "ok", esc(rule.do))}${canApply ? `<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">Appliquer au plan</button>` : ""}
     ${S.adjust.filter(x => x.phase === A.ph.id).map(x => `<div class="row" style="margin-top:10px"><span class="sm grow">Actif depuis le ${shortDate(x.d)} : ${esc(x.text)}</span><button class="btn" data-act="rmAdj" data-id="${x.id}">Retirer</button></div>`).join("")}
     ${(PLAN.tracking.manual || []).length ? `<details style="margin-top:12px"><summary class="sm b mut">Autres signaux à surveiller +</summary>${PLAN.tracking.manual.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</details>` : ""}</div>` : ""}
-  ${PLAN.tracking.waist ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Tour de taille</div><div class="num" style="font-size:34px">${lw ? fmt(lw.cm) : "—"}<span class="sm mut b"> cm</span></div><div class="sm mut">${lw && pw ? `${lw.cm <= pw.cm ? "−" : "+"}${fmt(Math.abs(lw.cm - pw.cm))} cm depuis le ${shortDate(pw.d)}` : esc(PLAN.tracking.waist)}</div></div><button class="btn" data-act="waist">${I.plus} Mesure</button></div></div>` : ""}
+  ${PLAN.tracking.waist ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Tour de taille</div><div class="num" style="font-size:34px">${lw ? fmt(lw.cm) : "—"}<span class="sm mut b"> cm</span></div><div class="sm mut">${lw && pw ? `${lw.cm <= pw.cm ? "−" : "+"}${fmt(Math.abs(lw.cm - pw.cm))} cm depuis le ${shortDate(pw.d)}` : esc(PLAN.tracking.waist)}</div></div><button class="btn" data-act="waist" data-today="1">${I.plus} Mesure</button></div>
+    ${wl.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une mesure +</summary><div class="list" style="margin-top:8px">${wl.slice(-8).reverse().map(w => `<button class="log" data-act="editWaist" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span><span class="num" style="font-size:17px">${fmt(w.cm)} cm</span></button>`).join("")}</div></details>` : ""}</div>` : ""}
   ${photosCard()}
   ${(PLAN.tracking.goals || []).map(g => `<div class="card"><div class="row" style="margin-bottom:6px"><span class="grow" style="font:800 22px var(--fd)">${esc(g.title)}</span><span class="chip">${diffDays(k, g.date) >= 0 ? `J-${diffDays(k, g.date)}` : "passé"}</span></div>${g.items.map(it => { const st = goalStatus(it); return `<div class="goal ${st.ok ? "ok" : ""}"><span class="gi">${I.check}</span><div class="grow"><div class="b sm">${esc(it.label)}</div><div class="xs mut">${esc(st.txt)}</div></div></div>`; }).join("")}</div>`).join("")}
   <div class="kpis"><div class="card"><div class="num">${tw.n}</div><div class="lbl">séances cette semaine</div></div><div class="card"><div class="num">${fmt(tw.v / 1000)}<span class="sm mut"> t</span></div><div class="lbl">soulevées</div></div><div class="card"><div class="num">${names.length}</div><div class="lbl">exercices suivis</div></div></div>
@@ -909,10 +962,10 @@ const field = (id, label, v = "", mode = "decimal", ph = "") => `<div class="fie
 const val = id => document.getElementById(id)?.value ?? "";
 const num = id => parseFloat(String(val(id)).replace(",", "."));
 function mealSheet(m, isNew) {
-  sheet(`<h3>${isNew ? "Ajouter un aliment" : "Modifier"}</h3><div class="list">
+  sheet(`<h3>${isNew ? "Ajouter un aliment" : "Modifier"}</h3>${past() ? `<div class="lbl" style="margin:-6px 2px 12px">${longDate(cur())}</div>` : ""}<div class="list">
   <div class="field"><span>Nom</span><input id="eName" class="wide" value="${esc(m.name || "")}" placeholder="Ex. Poke bowl"></div>
   ${field("eKcal", "Calories", m.kcal || "", "numeric", "0")}${field("eProt", "Protéines (g)", m.prot || "", "decimal", "0")}${field("eCarbs", "Glucides (g)", m.carbs || "", "decimal", "0")}${field("eFat", "Lipides (g)", m.fat || "", "decimal", "0")}
-  <div class="field"><span>Heure</span><input id="eTime" type="time" value="${esc(m.time || nowHM())}"></div>
+  <div class="field"><span>Heure</span><input id="eTime" type="time" value="${esc(m.time || (past() ? pastTime() : nowHM()))}"></div>
   <label class="field"><span>C'était un écart</span><input id="eEcart" type="checkbox" ${m.ecart ? "checked" : ""}></label></div>
   <button class="cta sm" data-act="saveMeal" data-id="${m.id || ""}">Enregistrer</button>${isNew ? "" : `<div style="height:8px"></div><button class="cta soft sm" style="color:#FF6B6B" data-act="delMeal" data-id="${m.id}">Supprimer</button>`}`);
 }
@@ -921,11 +974,12 @@ function padSheet() {
   const isDec = p.f !== "reps";
   const unit = p.f === "kg" || p.f === "weight" ? "kg" : p.f === "waist" ? "cm" : p.unit === "sec" ? "s" : "reps";
   const quick = p.f === "kg" ? [-5, -2.5, 2.5, 5] : p.f === "reps" ? (p.unit === "sec" ? [20, 30, 40, 45, 60] : [6, 8, 10, 12, 15]) : [];
-  sheet(`<h3>${esc(p.title)}</h3>
+  const dated = p.f === "weight" || p.f === "waist", had = dated && (p.f === "weight" ? S.weights : S.waist).some(w => w.d === p.d);
+  sheet(`<h3>${esc(p.title)}</h3>${dated ? `<div class="field" style="margin:-4px 0 8px"><span>Jour</span><input id="padDate" type="date" value="${p.d}" max="${today()}"></div>` : ""}
   <div class="padv"><button class="stepb" data-act="padStep" data-d="-1" aria-label="Moins">${I.minus}</button><div class="bignum" id="padV">${esc(p.v || "0")}<small>${unit}</small></div><button class="stepb" data-act="padStep" data-d="1" aria-label="Plus">${I.plus}</button></div>
   ${quick.length ? `<div class="quick" style="margin:0 0 4px;padding:0;justify-content:center;flex-wrap:wrap">${quick.map(q => `<button class="pill" data-act="padQuick" data-q="${q}">${p.f === "kg" && q > 0 ? "+" : ""}${String(q).replace(".", ",")}</button>`).join("")}</div>` : ""}
   <div class="keys">${["1", "2", "3", "4", "5", "6", "7", "8", "9", isDec ? "," : "", "0", "del"].map(x => x === "" ? "<span></span>" : `<button class="key" data-act="padKey" data-k="${x}" aria-label="${x === "del" ? "Effacer" : x}">${x === "del" ? I.del : x}</button>`).join("")}</div>
-  <div style="height:12px"></div><button class="cta acc" data-act="padOk">${p.ok || "OK"}</button>`);
+  <div style="height:12px"></div><button class="cta acc" data-act="padOk">${p.ok || "OK"}</button>${had ? `<div style="height:8px"></div><button class="cta soft sm" style="color:#FF6B6B" data-act="padDel">Supprimer la mesure du ${shortDate(p.d)}</button>` : ""}`);
 }
 function openPad(o) { pad0 = { fresh: true, ...o, v: String(o.v ?? "").replace(".", ",") }; padSheet(); }
 const padNum = () => parseFloat(String(pad0.v).replace(",", ".")) || 0;
@@ -1046,12 +1100,12 @@ function installCard(lock = false) {
 
 /* ================= IA (dans Claude, avec l'abonnement) ================= */
 function planContext(k) {
-  const dp = dayPlan(k), d = peek(k), m = macros(d.meals), s = sessionFor(k);
+  const dp = dayPlan(k), d = peek(k), m = macros(d.meals), s = sessionFor(k), p = k !== today();
   return `Phase : ${dp.phase.name} (${dp.phase.desc})
 Objectifs du jour : ${dp.kcal} kcal, ${dp.p} g protéines, ${dp.c} g glucides, ${dp.f} g lipides.
 Repas prévus : ${dp.meals.map(x => `${x.time} ${x.slot}${x.post ? " (obligatoire)" : ""} : ${x.items} (${x.kcal} kcal, ${x.p} g P)${d.meals.some(y => y.planId === x.id) ? " [mangé]" : ""}`).join(" | ")}
 Règles : ${PLAN.nutrition.rules.map(r => r.t).join(" ; ")}
-Mangé aujourd'hui (il est ${nowHM()}) : ${d.meals.map(x => `${x.time} ${x.name} ${int(x.kcal)} kcal ${fmt(x.prot)} g P${x.ecart ? " (écart)" : ""}`).join(" ; ") || "rien"}
+${p ? `Saisie après coup pour le ${longDate(k).toLowerCase()} (jour passé). Déjà noté ce jour-là :` : `Mangé aujourd'hui (il est ${nowHM()}) :`} ${d.meals.map(x => `${x.time} ${x.name} ${int(x.kcal)} kcal ${fmt(x.prot)} g P${x.ecart ? " (écart)" : ""}`).join(" ; ") || "rien"}
 Total : ${int(m.kcal)} kcal, ${int(m.protein)} g P, ${int(m.carbs)} g G, ${int(m.fat)} g L.
 Séance : ${s.done ? "faite (" + s.pd.name + ")" : s.rest ? "jour de repos" : "prévue : " + (s.pd?.name || "")}.`;
 }
@@ -1059,37 +1113,37 @@ const MEAL_SCHEMA = { type: "object", additionalProperties: false, required: ["i
   items: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "kcal", "protein", "carbs", "fat", "ecart"],
     properties: { name: { type: "string" }, kcal: { type: "number" }, protein: { type: "number" }, carbs: { type: "number" }, fat: { type: "number" }, ecart: { type: "boolean" } } } },
   time: { type: "string" }, advice: { type: "string" } } };
-async function aiMeal(text) {
+async function aiMeal(text, k = today()) {
   const prompt = `Tu es le coach nutrition de l'utilisateur. Réponds en français, tutoiement, ton direct.
 Transforme ce qu'il dit avoir mangé en aliments avec quantités réalistes et valeurs estimées. Viande, riz et patate douce : poids crus sauf mention « cuit ». Un élément par aliment. Quantité absente : portion standard, indiquée dans le nom (ex. « Riz cuit · 200 g »).
 ecart = true si l'aliment sort du plan (sucré, alcool, fast-food, boisson énergisante).
 time = heure dite au format HH:MM, sinon "".
-advice = 1 à 2 phrases concrètes : ce qu'il doit encore manger ou éviter aujourd'hui pour coller au plan. Pas de conseil médical.
+advice = ${k !== today() ? "1 phrase : le bilan de ce jour passé par rapport au plan, une fois ce repas ajouté. Il ne peut plus rien manger ce jour-là." : "1 à 2 phrases concrètes : ce qu'il doit encore manger ou éviter aujourd'hui pour coller au plan."} Pas de conseil médical.
 Réponds UNIQUEMENT avec ce JSON : {"items":[{"name":"","kcal":0,"protein":0,"carbs":0,"fat":0,"ecart":false}],"time":"","advice":""}
 Contexte :
-${planContext(today())}
+${planContext(k)}
 Message : """${text.slice(0, 600)}"""`;
   const r = await Host.sample.json(prompt, MEAL_SCHEMA);
   if (!r || !Array.isArray(r.items)) throw new Error("format");
   return r;
 }
 async function submitMeal(textArg, localOnly = false) {
-  const el = document.getElementById("mealText"), text = (textArg ?? el?.value ?? "").trim(); if (!text || busy) return;
+  const el = document.getElementById("mealText"), text = (textArg ?? el?.value ?? "").trim(), k = cur(); if (!text || busy) return;
   let res = null, why = "";
   if (Host.sample && !localOnly) {
     busy = true; render(); restore("mealText", text);
-    try { const r = await aiMeal(text); res = { items: r.items.filter(i => i && i.name).map(i => ({ name: String(i.name).slice(0, 80), kcal: Math.round(+i.kcal || 0), prot: round2(+i.protein || 0), carbs: round2(+i.carbs || 0), fat: round2(+i.fat || 0), ecart: !!i.ecart, food: norm(i.name) })), unknown: [], time: /^\d{1,2}:\d{2}$/.test(r.time || "") ? r.time.padStart(5, "0") : null, advice: String(r.advice || "").slice(0, 400), ai: true }; }
+    try { const r = await aiMeal(text, k); res = { items: r.items.filter(i => i && i.name).map(i => ({ name: String(i.name).slice(0, 80), kcal: Math.round(+i.kcal || 0), prot: round2(+i.protein || 0), carbs: round2(+i.carbs || 0), fat: round2(+i.fat || 0), ecart: !!i.ecart, food: norm(i.name) })), unknown: [], time: /^\d{1,2}:\d{2}$/.test(r.time || "") ? r.time.padStart(5, "0") : null, advice: String(r.advice || "").slice(0, 400), ai: true }; }
     catch (e) { why = aiWhy(e) + " Analyse sur l'appareil."; if (e?.code === "not_granted") Host.sample = null; }
     busy = false;
   }
   if (!res) res = parseLocal(text);
   if (!res.items.length) { render(); restore("mealText", text); toast(why || "Aliment non reconnu : saisis-le à la main."); if (res.unknown?.length) mealSheet({ name: res.unknown[0] }, true); return; }
   if (!textArg) { const box = document.getElementById("mealText"); if (box) box.value = ""; }
-  const time = res.time || nowHM();
-  act(`${plural(res.items.length, "aliment ajouté", "aliments ajoutés")} · ${int(sum(res.items, i => i.kcal))} kcal`, () => {
-    res.items.forEach(i => day().meals.push({ id: uid(), ...i, ecart: i.ecart || res.ecart || false, time, src: res.ai ? "claude" : "local" }));
-    if (res.items.some(i => /creatine/.test(i.food || ""))) day().checks.creatine = true;
-    if (res.advice) S.ui.advice = { k: today(), t: res.advice };
+  const time = res.time || (k !== today() ? pastTime(k) : nowHM());
+  act(`${plural(res.items.length, "aliment ajouté", "aliments ajoutés")} · ${int(sum(res.items, i => i.kcal))} kcal${k !== today() ? " · " + shortDate(k) : ""}`, () => {
+    res.items.forEach(i => day(k).meals.push({ id: uid(), ...i, ecart: i.ecart || res.ecart || false, time, src: res.ai ? "claude" : "local" }));
+    if (res.items.some(i => /creatine/.test(i.food || ""))) day(k).checks.creatine = true;
+    if (res.advice) S.ui.advice = { k, t: res.advice };
   });
   if (res.advice) setTimeout(() => sheet(`<h3>Noté</h3>${note("ai", esc(res.advice))}<div style="height:12px"></div><button class="cta sm" data-act="closeSheet">OK</button>`), 250);
   else if (res.unknown?.length) setTimeout(() => toast("Pas reconnu : " + res.unknown.join(", ")), 2700);
@@ -1117,12 +1171,21 @@ const A = {
   go: d => go(d.t),
   settings: () => settingsSheet(),
   closeSheet: () => closeSheet(),
-  start: d => { if (S.active) { go("gym"); return; } if (peek(today()).workout) { toast("Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; } formSheet(d.id); },
+  start: d => { if (S.active) { go("gym"); return; } const k = cur(); if (peek(k).workout) { toast(past() ? "Séance déjà notée ce jour-là : touche Corriger." : "Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
+    if (past()) { startWorkout(d.id, "ok"); return; } formSheet(d.id); },
+  reopen: () => { if (S.active) { go("gym"); return; } reopenWorkout(cur()); },
+  dayNav: d => setDay(addDays(cur(), +d.n)),
+  dayToday: () => setDay(today()),
+  pickDay: d => setDay(d.k),
+  delWorkout: () => { const a = S.active; if (!a) return; sheet(`<h3>Supprimer cette séance ?</h3><p class="mut" style="margin:-4px 2px 14px">${esc(a.name)}, ${longDate(a.k).toLowerCase()} : toutes ses séries partent. Tu peux annuler juste après.</p><button class="cta sm" style="color:#FF6B6B" data-act="doDelWorkout">Supprimer</button><div style="height:8px"></div><button class="cta soft sm" data-act="closeSheet">Garder</button>`); },
+  doDelWorkout: () => { closeSheet(); const a = S.active; if (!a) return; const ids = new Set((a.edit?.sets || []).filter(s => s.wid === a.id || !s.wid).map(s => s.id));
+    act("Séance supprimée", () => { const d = day(a.k); d.sets = d.sets.filter(s => s.wid !== a.id && !ids.has(s.id)); d.workout = null; d.done = false; S.active = null; S.rest = null; if (S.lastSummary?.k === a.k) S.lastSummary = null; tab = "today"; }); },
   startForm: d => { if (d.f === "vide" && !deloadOn(today()) && drops().length >= 2) { const dr = drops();
       sheet(`<h3>Plusieurs exercices baissent</h3>${note("warn", `${dr.slice(0, 4).map(esc).join(", ")} : en baisse depuis la séance d'avant, et tu te sens vidé.`)}<div style="height:10px"></div>${note("info", "Ton plan : <b>une semaine avec une série de moins partout.</b> Les charges ne bougent pas.")}<div style="height:14px"></div><button class="cta acc sm" data-act="doDeload" data-id="${d.id}">Lancer la semaine allégée</button><div style="height:8px"></div><button class="cta soft sm" data-act="startPlain" data-id="${d.id}">Non, séance normale</button>`); return; }
     closeSheet(); startWorkout(d.id, d.f); },
   doDeload: d => { closeSheet(); S.deload = { from: today(), to: addDays(today(), 6) }; save(); startWorkout(d.id, "vide"); },
   startPlain: d => { closeSheet(); startWorkout(d.id, "vide"); },
+  startLate: d => { closeSheet(); startWorkout(d.id, "ok", true); },
   bilan: d => { S.ui.bil = d.b; S.ui.boff = 0; save(); if (d.go || tab !== "track") { closeSheet(); go("track"); } else render(); },
   bilNav: d => { S.ui.boff = Math.max(0, (S.ui.boff || 0) + +d.n); save(); render(); },
   refeedAsk: () => { const r = refeedRule(); sheet(`<h3>${esc(r.t)}</h3>${note("info", esc(r.d))}<div style="height:10px"></div>${note("warn", "Vertiges, malaise, soif intense : ce n'est plus une question de calories. Médecin, sans attendre.")}<div style="height:14px"></div><button class="cta acc sm" data-act="doRefeed">Appliquer pendant 7 jours</button>`); },
@@ -1135,7 +1198,7 @@ const A = {
   photoDel: d => { closeSheet(); PDB.del(d.id).catch(() => {}); act("Photo supprimée", () => { S.photos = S.photos.filter(p => p.id !== d.id); }); },
   photoCmp: () => cmpSheet(),
   cpose: d => { S.ui.cpose = d.p; S.ui.ca = S.ui.cb = null; save(); cmpSheet(); },
-  openDay: d => { openDay = openDay === d.id || (openDay == null && d.id === sessionFor(today()).pd?.id) ? "" : d.id; render(); },
+  openDay: d => { openDay = openDay === d.id || (openDay == null && d.id === sessionFor(cur()).pd?.id) ? "" : d.id; render(); },
   openEx: d => { S.active.cur = +d.i; save(); render(); },
   warm: () => { S.active.warm = !S.active.warm; save(); render(); },
   fin: d => { S.active.fin[d.id] = !S.active.fin[d.id]; save(); render(); },
@@ -1149,37 +1212,49 @@ const A = {
       if (p.f === "kg") e.sets.forEach((x, j) => { if (j > p.s && !x.done && x.min === s.min) x.kg = v; });
       if (s.done) { const x = day(S.active.k).sets.find(y => y.id === s.id); if (x) { x.reps = s.reps; x.kg = s.kg; } }
       closeSheet(); save(); render(); return; }
-    if (p.f === "weight") { if (!(v > 25 && v < 300)) { toast("Poids invalide"); return; } closeSheet(); act(`Pesée : ${fmt(v)} kg`, () => { const k = today(); S.weights = S.weights.filter(w => w.d !== k); S.weights.push({ d: k, kg: v }); }); return; }
-    if (p.f === "waist") { if (!(v > 40 && v < 200)) { toast("Mesure invalide"); return; } closeSheet(); act(`Tour de taille : ${fmt(v)} cm`, () => { const k = today(); S.waist = S.waist.filter(w => w.d !== k); S.waist.push({ d: k, cm: v }); }); } },
+    if (p.f === "weight" || p.f === "waist") { const W = p.f === "weight", k = val("padDate") || p.d;
+      if (k > today()) { toast("Ce jour n'est pas encore arrivé."); return; }
+      if (W ? !(v > 25 && v < 300) : !(v > 40 && v < 200)) { toast(W ? "Poids invalide" : "Mesure invalide"); return; }
+      closeSheet(); act(`${W ? `Pesée : ${fmt(v)} kg` : `Tour de taille : ${fmt(v)} cm`}${k !== today() ? " · " + shortDate(k) : ""}`, () => { const key = W ? "weights" : "waist";
+        S[key] = S[key].filter(w => w.d !== k && !(p.edit && w.d === p.edit)); S[key].push(W ? { d: k, kg: v } : { d: k, cm: v }); }); } },
+  padDel: () => { const p = pad0; if (!p) return; const key = p.f === "weight" ? "weights" : "waist"; closeSheet(); act("Mesure supprimée", () => { S[key] = S[key].filter(w => w.d !== p.d); }); },
   addSet: d => { const e = S.active.exs[+d.i], l = e.sets[e.sets.length - 1]; act(null, () => e.sets.push({ id: uid(), min: l?.min ?? 8, max: l?.max ?? 12, reps: l?.reps ?? 10, kg: l?.kg ?? 0, done: false })); },
   delSet: d => { const e = S.active.exs[+d.i], i = e.sets.map(s => s.done).lastIndexOf(false); if (i >= 0) act(null, () => e.sets.splice(i, 1)); },
-  swapEx: d => { const e = S.active.exs[+d.i]; if (e.sets.some(s => s.done)) { toast("Séries déjà validées : garde cet exercice."); return; } act(e.useAlt ? "Retour à l'exercice prévu" : `Alternative : ${e.alt}`, () => { e.useAlt = !e.useAlt; const prev = lastSession(exName(e)); e.sets.forEach((s, i) => { const p = prev?.sets[i]; s.kg = p?.kg ?? 0; s.reps = p?.reps ?? s.max; }); }); },
+  swapEx: d => { const e = S.active.exs[+d.i]; if (e.sets.some(s => s.done)) { toast("Séries déjà validées : garde cet exercice."); return; } act(e.useAlt ? "Retour à l'exercice prévu" : `Alternative : ${e.alt}`, () => { e.useAlt = !e.useAlt; const prev = lastSession(exName(e), null, S.active.k); e.sets.forEach((s, i) => { const p = prev?.sets[i]; s.kg = p?.kg ?? 0; s.reps = p?.reps ?? s.max; }); }); },
   addRest: d => { if (S.rest) { S.rest.until += +d.n * 1000; S.rest.total = Math.max(15, S.rest.total + +d.n); S.rest.beeped = false; save(); tick(true); } },
   skipRest: () => { S.rest = null; save(); tick(true); },
-  finish: () => { const n = sum(S.active.exs, e => e.sets.filter(s => s.done).length); if (!n) { sheet(`<h3>Aucune série validée</h3><p class="mut" style="margin-bottom:14px">Abandonner la séance ?</p><button class="cta sm" data-act="cancelWorkout">Abandonner</button><div style="height:8px"></div><button class="cta soft sm" data-act="closeSheet">Continuer</button>`); return; } finishWorkout(); },
-  cancelWorkout: () => { closeSheet(); act("Séance abandonnée", () => { const a = S.active; if (a) { const d = day(a.k); d.sets = d.sets.filter(s => s.wid !== a.id); } S.active = null; S.rest = null; }); },
+  finish: () => { const a = S.active, n = sum(a.exs, e => e.sets.filter(s => s.done).length);
+    if (!n) { sheet(a.edit ? `<h3>Plus aucune série cochée</h3><p class="mut" style="margin-bottom:14px">Supprimer cette séance, ou annuler tes modifications ?</p><button class="cta sm" style="color:#FF6B6B" data-act="doDelWorkout">Supprimer la séance</button><div style="height:8px"></div><button class="cta soft sm" data-act="cancelWorkout">Annuler les modifications</button>`
+      : `<h3>Aucune série validée</h3><p class="mut" style="margin-bottom:14px">${a.late ? "Abandonner la saisie ?" : "Abandonner la séance ?"}</p><button class="cta sm" data-act="cancelWorkout">Abandonner</button><div style="height:8px"></div><button class="cta soft sm" data-act="closeSheet">Continuer</button>`); return; }
+    finishWorkout(); },
+  cancelWorkout: () => { closeSheet(); const a = S.active; if (!a) return;
+    act(a.edit ? "Modifications annulées" : a.late ? "Saisie abandonnée" : "Séance abandonnée", () => { const d = day(a.k);
+      if (a.edit) { d.sets = a.edit.sets; d.workout = a.edit.workout; d.done = true; } else d.sets = d.sets.filter(s => s.wid !== a.id);
+      S.active = null; S.rest = null; if (a.edit || a.late) tab = "today"; }); },
   lastSummary: () => showSummary(S.lastSummary, false),
+  editWeight: d => { const w = S.weights.find(x => x.d === d.d); if (w) openPad({ f: "weight", d: w.d, edit: w.d, v: w.kg, step: .1, title: "Corriger la pesée", ok: "Enregistrer" }); },
+  editWaist: d => { const w = S.waist.find(x => x.d === d.d); if (w) openPad({ f: "waist", d: w.d, edit: w.d, v: w.cm, step: .5, title: "Corriger le tour de taille", ok: "Enregistrer" }); },
   addEx: () => sheet(`<h3>Ajouter un exercice</h3><div class="list"><div class="field"><span>Nom</span><input id="nxName" class="wide" placeholder="Ex. Curl marteau"></div>${field("nxSets", "Séries", 3, "numeric")}${field("nxMin", "Reps min", 8, "numeric")}${field("nxMax", "Reps max", 12, "numeric")}${field("nxKg", "Charge (kg)", "", "decimal", "0")}</div><button class="cta sm" data-act="saveEx">Ajouter</button>`),
   saveEx: () => { const name = val("nxName").trim(); if (!name) return; const n = Math.max(1, Math.min(10, num("nxSets") || 3)), mn = num("nxMin") || 8, mx = Math.max(mn, num("nxMax") || 12), kg = num("nxKg") || 0; closeSheet();
     act("Exercice ajouté", () => { S.active.exs.push({ name, alt: "", useAlt: false, t: { rest: 90, inc: 2.5, unit: "", rir: "", cue: "", perHand: false, muscle: "" }, sets: Array.from({ length: n }, () => ({ id: uid(), min: mn, max: mx, reps: mx, kg, done: false })) }); S.active.cur = S.active.exs.length - 1; }); },
   habit: d => { const h = PLAN.habits.find(x => x.id === d.id); if (!h) return; if (h.auto === "weight") return A.weight(); if (h.auto === "waist") return A.waist();
     act(null, () => { const c = day().checks; c[h.id] = !c[h.id]; }); if (day().checks[h.id]) toast(`${h.label} ✓`, true); },
-  weight: () => { const l = S.weights.slice().sort((a, b) => a.d < b.d ? -1 : 1).pop(); openPad({ f: "weight", v: l ? l.kg : "", step: .1, title: "Pesée du matin", ok: "Enregistrer" }); },
-  waist: () => { const l = S.waist.slice().sort((a, b) => a.d < b.d ? -1 : 1).pop(); openPad({ f: "waist", v: l ? l.cm : "", step: .5, title: "Tour de taille", ok: "Enregistrer" }); },
+  weight: d => { const k = d?.other ? addDays(today(), -1) : d?.today ? today() : cur(), h = S.weights.find(w => w.d === k), l = h || S.weights.filter(w => w.d <= k).sort(byD).pop(); openPad({ f: "weight", d: k, edit: h ? k : null, v: l ? l.kg : "", step: .1, title: d?.other ? "Pesée oubliée" : "Pesée du matin", ok: "Enregistrer" }); },
+  waist: d => { const k = d?.today ? today() : cur(), h = S.waist.find(w => w.d === k), l = h || S.waist.filter(w => w.d <= k).sort(byD).pop(); openPad({ f: "waist", d: k, edit: h ? k : null, v: l ? l.cm : "", step: .5, title: "Tour de taille", ok: "Enregistrer" }); },
   kcalMode: d => { S.ui.kcal = d.m; save(); render(); },
   mealSubmit: () => submitMeal(),
   quick: d => submitMeal(d.q, true),
-  eatPlan: d => { const x = dayPlan(today()).meals.find(y => y.id === d.id); if (!x) return; act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} (plan)`, kcal: x.kcal, prot: x.p, carbs: x.c, fat: x.f, time: hm(x.time) <= nowMin() ? x.time : nowHM(), planId: x.id })); },
-  swapMeal: d => { const x = dayPlan(today()).meals.find(y => y.id === d.id), sw = PLAN.nutrition.swaps.filter(s => s.meals.includes(d.id));
+  eatPlan: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id); if (!x) return; act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} (plan)`, kcal: x.kcal, prot: x.p, carbs: x.c, fat: x.f, time: mealTime(x.time), planId: x.id })); },
+  swapMeal: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id), sw = PLAN.nutrition.swaps.filter(s => s.meals.includes(d.id));
     sheet(`<h3>Remplacer · ${esc(x.slot)}</h3><p class="sm mut" style="margin:-6px 2px 12px">Les équivalences de ton plan : mêmes calories, mêmes protéines.</p>${sw.map((s, si) => `<div class="card tight"><div class="lbl">${esc(s.from)}</div>${s.to.map((t, ti) => `<button class="check" data-act="doSwap" data-id="${d.id}" data-s="${si}" data-t="${ti}"><span class="box">${I.check}</span><span class="grow b">${esc(t)}</span></button>`).join("")}</div>`).join("")}`); },
-  doSwap: d => { const x = dayPlan(today()).meals.find(y => y.id === d.id), s = PLAN.nutrition.swaps.filter(q => q.meals.includes(d.id))[+d.s], to = s.to[+d.t], mac = s.macros || { kcal: x.kcal, p: x.p, c: x.c, f: x.f };
-    closeSheet(); act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} : ${to}`, swap: s.macros ? to : x.items.replace(new RegExp(escRe(s.from), "i"), to), kcal: mac.kcal, prot: mac.p, carbs: mac.c, fat: mac.f, time: hm(x.time) <= nowMin() ? x.time : nowHM(), planId: x.id })); },
-  cheat: d => { const c = PLAN.nutrition.cheat, n = weekCheats(today());
+  doSwap: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id), s = PLAN.nutrition.swaps.filter(q => q.meals.includes(d.id))[+d.s], to = s.to[+d.t], mac = s.macros || { kcal: x.kcal, p: x.p, c: x.c, f: x.f };
+    closeSheet(); act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} : ${to}`, swap: s.macros ? to : x.items.replace(new RegExp(escRe(s.from), "i"), to), kcal: mac.kcal, prot: mac.p, carbs: mac.c, fat: mac.f, time: mealTime(x.time), planId: x.id })); },
+  cheat: d => { const c = PLAN.nutrition.cheat, n = weekCheats(cur());
     sheet(`<h3>${esc(c.label)} à la place du dîner</h3>${note(n >= c.perWeek ? "warn" : "info", n >= c.perWeek ? `Déjà ${n} cette semaine : c'est la limite (${c.perWeek}).` : `${n}/${c.perWeek} cette semaine. À la place du dîner, jamais en plus, et sans sauter le repas d'avant.`)}<div style="height:12px"></div><button class="cta acc sm" data-act="doCheat" data-id="${d.id}">Noter (~${int(c.kcal)} kcal)</button>`); },
-  doCheat: d => { const c = PLAN.nutrition.cheat; closeSheet(); act(`${c.label} noté`, () => day().meals.push({ id: uid(), name: c.label, kcal: c.kcal, prot: c.p, carbs: c.c, fat: c.f, time: nowHM(), planId: d.id, kind: "cheat", ecart: true })); },
+  doCheat: d => { const c = PLAN.nutrition.cheat; closeSheet(); act(`${c.label} noté`, () => day().meals.push({ id: uid(), name: c.label, kcal: c.kcal, prot: c.p, carbs: c.c, fat: c.f, time: mealTime(dayPlan(cur()).meals.find(y => y.id === d.id)?.time), planId: d.id, kind: "cheat", ecart: true })); },
   editMeal: d => { const m = day().meals.find(x => x.id === d.id); if (m) mealSheet(m, false); },
   manualMeal: () => mealSheet({}, true),
-  saveMeal: d => { const m = { name: val("eName").trim() || "Repas", kcal: num("eKcal") || 0, prot: num("eProt") || 0, carbs: num("eCarbs") || 0, fat: num("eFat") || 0, time: val("eTime") || nowHM(), ecart: !!document.getElementById("eEcart")?.checked };
+  saveMeal: d => { const m = { name: val("eName").trim() || "Repas", kcal: num("eKcal") || 0, prot: num("eProt") || 0, carbs: num("eCarbs") || 0, fat: num("eFat") || 0, time: val("eTime") || (past() ? pastTime() : nowHM()), ecart: !!document.getElementById("eEcart")?.checked };
     closeSheet(); act(d.id ? "Modifié" : "Ajouté", () => { const x = day().meals.find(y => y.id === d.id); if (x) Object.assign(x, m); else day().meals.push({ id: uid(), ...m, food: norm(m.name) }); }); },
   delMeal: d => { closeSheet(); act("Supprimé", () => { const x = day(); x.meals = x.meals.filter(m => m.id !== d.id); }); },
   applyAdj: () => { const A0 = analysis(), r = A0.rule; if (!r?.kcal) return; act("Plan ajusté", () => S.adjust.push({ id: uid(), phase: A0.ph.id, meal: r.meal || (/collation/i.test(r.do) ? "m3" : "m4"), kcal: r.kcal, c: r.c || 0, text: r.do, d: today() })); },
@@ -1215,9 +1290,9 @@ const A = {
   laterInstall: () => { hideInstall = true; render(); },
   lockAnyway: () => { lockOk = true; render(); },
   ask: d => { const q = d.q || val("askText").trim(); if (q) ask(q); },
-  aiWorkout: () => { const s = S.lastSummary; if (!s || !Host.sample) return;
-    const hist = s.recs.map(x => `${x.name} : ${history(x.name).slice(-4).map(z => z.k.slice(5) + " " + z.sets.map(y => y.reps + "×" + y.kg).join(", ")).join(" | ")}`).join("\n");
-    aiInto("aiOut", `Tu es un coach de musculation. Français, tutoiement, direct. Règles du programme : ${PLAN.program.rules.map(x => x.t + " : " + x.d).join(" ")}\nAnalyse la séance et donne 3 conseils courts pour la prochaine (charges, répétitions, technique, récupération). Pas de titre, 90 mots maximum.\nSéance ${s.name}, ${Math.round(s.dur / 60000)} min, ${s.sets} séries, ${int(s.volume)} kg.\nHistorique (date reps×kg) :\n${hist}`, "Analyse de ta séance…"); },
+  aiWorkout: () => { const s = sumShown || S.lastSummary; if (!s || !Host.sample) return;
+    const hist = s.recs.map(x => `${x.name} : ${history(x.name, null, s.k ? addDays(s.k, 1) : null).slice(-4).map(z => z.k.slice(5) + " " + z.sets.map(y => y.reps + "×" + y.kg).join(", ")).join(" | ")}`).join("\n");
+    aiInto("aiOut", `Tu es un coach de musculation. Français, tutoiement, direct. Règles du programme : ${PLAN.program.rules.map(x => x.t + " : " + x.d).join(" ")}\nAnalyse la séance et donne 3 conseils courts pour la prochaine (charges, répétitions, technique, récupération). Pas de titre, 90 mots maximum.\nSéance ${s.name}${s.k && s.k !== today() ? " du " + longDate(s.k).toLowerCase() : ""}, ${s.dur ? Math.round(s.dur / 60000) + " min, " : ""}${s.sets} séries, ${int(s.volume)} kg.\nHistorique (date reps×kg) :\n${hist}`, "Analyse de ta séance…"); },
   dictate: () => { const dz = Host.dict; if (!dz) return;
     if (dictating) { dz.stop().catch(() => {}); return; }
     try { dz.start().catch(e => { if (e?.code === "not_granted") { Host.dict = null; render(); } }); } catch (e) {} },
@@ -1259,6 +1334,7 @@ document.addEventListener("change", e => {
   if (el.dataset?.change === "statEx") { statEx = el.value; render(); }
   if (el.dataset?.change === "cmpA" || el.dataset?.change === "cmpB") { S.ui[el.dataset.change === "cmpA" ? "ca" : "cb"] = el.value; save(); cmpSheet(); }
   if (el.id === "photoIn" && el.files?.[0]) addPhoto(el.files[0]);
+  if (el.id === "dayIn" && el.value) setDay(el.value);
   if (el.id === "imp" && el.files?.[0]) { const r = new FileReader(); r.onload = () => { try { const s = JSON.parse(r.result); if (!s.days) throw 0; closeSheet(); act("Données restaurées", () => { S = migrate(s); if (S.plan) { PLAN = S.plan; planSrc = "local"; } }); } catch (x) { toast("Fichier invalide."); } }; r.readAsText(el.files[0]); }
 });
 document.addEventListener("keydown", e => {
@@ -1270,7 +1346,9 @@ document.addEventListener("keydown", e => {
 document.addEventListener("input", e => { if (e.target.id === "cmpR") { const v = +e.target.value; document.getElementById("cmpB")?.style.setProperty("clip-path", `inset(0 ${100 - v}% 0 0)`); document.getElementById("cmpL")?.style.setProperty("left", v + "%"); } if (e.target.tagName === "TEXTAREA") { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; } });
 document.getElementById("toastUndo").onclick = () => { if (undoSnap) { S = JSON.parse(undoSnap); undoSnap = null; save(); render(); } document.getElementById("toast").classList.remove("show"); };
 document.getElementById("sheetBg").onclick = closeSheet;
-document.addEventListener("visibilitychange", () => { if (!document.hidden && !document.getElementById("sheet").classList.contains("show")) render(); });
+// Revenu après 30 min : retour sur aujourd'hui, pour ne pas noter sur un vieux jour par erreur.
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); return; } if (sel && !S.active && Date.now() - hiddenAt > 30 * 60000) { sel = null; window.scrollTo(0, 0); } if (!document.getElementById("sheet").classList.contains("show")) render(); });
 try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
 
 (async () => {
