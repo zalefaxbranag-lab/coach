@@ -74,7 +74,12 @@ async function claudeBoot() {
   Host.kind = "claude";
   const use = n => Promise.resolve().then(() => window.claude.use(n)).catch(() => null);
   use("sample").then(s => { if (s) { Host.sample = s; render(); } });
-  use("dictation").then(d => { if (d) { Host.dict = d; render(); } });
+  use("dictation").then(d => { if (!d) return; Host.dict = d;
+    try {
+      d.onFinal(({ text }) => { const el = document.getElementById("mealText"); if (el && text) { el.value = (el.value ? el.value + " " : "") + text; el.dispatchEvent(new Event("input", { bubbles: true })); } });
+      d.onState(({ state }) => { dictating = state === "listening"; document.querySelector('[data-act="dictate"]')?.classList.toggle("on", dictating); });
+    } catch (e) {}
+    render(); });
   const [db, user] = await Promise.all([use("db"), use("user")]);
   if (!db || !user) return;
   const id = await Promise.resolve().then(() => user.id()).catch(() => null);
@@ -775,12 +780,8 @@ const A = {
       const r = await Host.sample(`Tu es un coach de musculation. Français, tutoiement, direct. Règles du programme : ${PLAN.program.rules.map(x => x.t + " : " + x.d).join(" ")}\nAnalyse la séance et donne 3 conseils courts pour la prochaine (charges, répétitions, technique, récupération). Pas de titre, 90 mots maximum.\nSéance ${s.name}, ${Math.round(s.dur / 60000)} min, ${s.sets} séries, ${int(s.volume)} kg.\nHistorique (date reps×kg) :\n${hist}`);
       out.innerHTML = note("ai", `<div style="white-space:pre-wrap">${esc(r.text)}</div>`); } catch (e) { out.innerHTML = note("warn", "Le coach n'a pas pu répondre."); } },
   dictate: () => { const dz = Host.dict; if (!dz) return;
-    if (dictating) { Promise.resolve().then(() => dz.stop()).catch(() => {}); return; }
-    try {
-      dz.onFinal?.(e => { const el = document.getElementById("mealText"), t = typeof e === "string" ? e : e?.text || ""; if (el && t) el.value = (el.value ? el.value + " " : "") + t; });
-      dz.onState?.(e => { const st = typeof e === "string" ? e : e?.state; dictating = st === "listening" || st === "recording" || st === "active"; document.querySelector('[data-act="dictate"]')?.classList.toggle("on", dictating); });
-      Promise.resolve().then(() => dz.start()).catch(e => { if (e?.code === "not_granted") { Host.dict = null; render(); } });
-    } catch (e) {} },
+    if (dictating) { dz.stop().catch(() => {}); return; }
+    try { dz.start().catch(e => { if (e?.code === "not_granted") { Host.dict = null; render(); } }); } catch (e) {} },
 };
 function restore(id, v) { const e = document.getElementById(id); if (e) e.value = v; }
 
