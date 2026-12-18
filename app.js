@@ -419,7 +419,7 @@ function showSummary(s, party) {
   <h2>La prochaine fois</h2>
   <div class="list">${s.recs.map(x => `<div class="item"><div class="grow"><div class="t">${esc(x.name)}</div><div class="sm mut">${esc(x.r.tip)}</div></div></div>`).join("") || `<div class="empty">Aucune série validée.</div>`}</div>
   ${post && s.k === today() ? note("next", `<b>Maintenant : ${esc(post.slot).toLowerCase()}, obligatoire.</b> ${esc(post.items)}.`) : ""}
-  ${Host.sample ? `<div style="height:10px"></div><button class="cta soft sm" data-act="aiWorkout">${I.spark} Analyse du coach (Claude)</button><div id="aiOut" style="margin-top:10px"></div>` : ""}
+  ${Host.sample ? `<div style="height:10px"></div><button class="cta soft sm" data-act="aiWorkout">${I.spark} Analyse du coach (Claude)</button><div id="aiOut" style="margin-top:10px">${aiShow("aiOut")}</div>` : ""}
   <div style="height:10px"></div><button class="cta sm" data-act="closeSheet">Fermer</button>`);
   if (party) confetti();
 }
@@ -606,7 +606,11 @@ function bilansCard() {
   const kind = S.ui.bil || "w", off = S.ui.boff || 0;
   return `<div class="card"><div class="row" style="justify-content:space-between;margin-bottom:14px"><div class="seg">${[["d", "Jour"], ["w", "Semaine"], ["m", "Mois"], ["y", "Année"]].map(([k, l]) => `<button class="${k === kind ? "on" : ""}" data-act="bilan" data-b="${k}">${l}</button>`).join("")}</div>
     <div class="row" style="gap:6px"><button class="round sm" data-act="bilNav" data-n="1" aria-label="Période précédente">‹</button><button class="round sm" data-act="bilNav" data-n="-1" aria-label="Période suivante" ${off ? "" : "disabled"}>›</button></div></div>
-    ${bilanHTML(kind, off)}</div>`;
+    ${bilanHTML(kind, off)}${Host.sample ? `<div style="height:12px"></div><button class="cta soft sm" data-act="bilanAI">${I.spark} Analyse du coach sur ce bilan</button>` : ""}</div>`;
+}
+function bilanBrief(kind, off) {
+  const P = periodOf(kind, off), s = periodStats(P.from, P.to), ad = adaptive(), n = v => v != null ? int(v) : "?";
+  return `Bilan ${P.label} (${P.from} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (période d'avant ${int(s.prevVol)} kg), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.`;
 }
 function badgesCard() {
   const B = badgeList(), ok = B.filter(b => b.ok), next = B.filter(b => !b.ok && !b.goal).sort((a, b) => b.v / b.n - a.v / b.n).slice(0, 3);
@@ -644,9 +648,10 @@ async function hydratePhotos(root = document) {
     try { let u = purl.get(id); if (!u) { const b = await PDB.get(id); if (!b) { img.classList.add("missing"); continue; } u = URL.createObjectURL(b); purl.set(id, u); } img.src = u; } catch (e) { img.classList.add("missing"); }
   }
 }
-async function shrink(file) {
+const b64of = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.onerror = rej; r.readAsDataURL(b); });
+async function shrink(file, max = 1440) {
   let src; try { src = await createImageBitmap(file, { imageOrientation: "from-image" }); } catch (e) { src = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); }); }
-  const s = Math.min(1, 1440 / Math.max(src.width, src.height)), c = document.createElement("canvas"); c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
+  const s = Math.min(1, max / Math.max(src.width, src.height)), c = document.createElement("canvas"); c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
   c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
   return new Promise(res => c.toBlob(b => res(b || file), "image/jpeg", .85));
 }
@@ -682,7 +687,8 @@ function cmpSheet() {
   <div class="cmp"><img data-pid="${b.id}" alt="Après"><div class="cmpb" id="cmpB"><img data-pid="${a.id}" alt="Avant"></div><i class="cmpl" id="cmpL"></i><span class="ctag l">${shortDate(a.d)}</span><span class="ctag r">${shortDate(b.d)}</span></div>
   <input type="range" id="cmpR" class="range" min="0" max="100" value="50" aria-label="Glisse pour comparer">
   <div class="row" style="gap:8px;margin-top:10px"><select class="sel" data-change="cmpA" aria-label="Avant">${list.map(p => `<option value="${p.id}" ${p.id === a.id ? "selected" : ""}>${shortDate(p.d)}</option>`).join("")}</select><select class="sel" data-change="cmpB" aria-label="Après">${list.map(p => `<option value="${p.id}" ${p.id === b.id ? "selected" : ""}>${shortDate(p.d)}</option>`).join("")}</select></div>
-  <div class="sm mut" style="margin-top:10px">${plural(diffDays(a.d, b.d), "jour")} d'écart${wa != null && wb != null ? ` · ${fmt(wa)} → ${fmt(wb)} kg` : ""}</div>`);
+  <div class="sm mut" style="margin-top:10px">${plural(diffDays(a.d, b.d), "jour")} d'écart${wa != null && wb != null ? ` · ${fmt(wa)} → ${fmt(wb)} kg` : ""}</div>
+  ${Host.sample?.api ? `<div style="height:12px"></div><button class="cta soft sm" data-act="photoAI" data-a="${a.id}" data-b="${b.id}">${I.spark} Analyser avec Claude</button><div class="xs mut" style="margin-top:6px">Envoie ces 2 photos à Anthropic pour cette analyse, rien d'autre.</div><div id="pa-${a.id}-${b.id}" style="margin-top:10px">${aiShow(`pa-${a.id}-${b.id}`)}</div>` : ""}`);
   hydratePhotos(document.getElementById("sheet"));
 }
 function photoViewSheet(id) {
@@ -740,13 +746,13 @@ function mealInput(big) {
   return `<div class="say"><textarea id="mealText" rows="1" placeholder="${big ? "Ex. 200 g de poulet et du riz" : "J'ai mangé…"}" enterkeyhint="send" aria-label="Ce que tu as mangé"></textarea>
   ${Host.dict ? `<button class="send mic ${dictating ? "on" : ""}" data-act="dictate" aria-label="Dicter">${I.mic}</button>` : ""}
   <button class="send" data-act="mealSubmit" aria-label="Ajouter">${busy ? '<span class="spin"></span>' : I.send}</button></div>
-  ${big ? `<div class="hint">${ai ? I.spark : I.mic}${ai ? "Claude analyse ce que tu écris, avec ton abonnement." : "Touche le micro du clavier pour dicter. Analyse sur le téléphone."}</div>` : ""}`;
+  ${big ? `<div class="hint">${ai ? I.spark : I.mic}${ai ? (Host.sample.api ? `${AI_NAME} analyse ce que tu écris ou dictes (micro du clavier).` : "Claude analyse ce que tu écris, avec ton abonnement.") : "Touche le micro du clavier pour dicter. Analyse sur le téléphone."}</div>` : ""}`;
 }
 function viewToday() {
   const k = today(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal;
   const tips = foodTips(k), rem = PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
   const adv = S.ui.advice?.k === k ? S.ui.advice.t : "";
-  return header(longDate(k), PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + weekStrip(k) + sessionHero(k) + progressCard() + `
+  return header(longDate(k), PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + installCard() + weekStrip(k) + sessionHero(k) + progressCard() + `
   ${Host.note ? note("warn", esc(Host.note)) + '<div style="height:12px"></div>' : ""}
   <button class="card tap" data-act="go" data-t="food" style="text-align:left">
     <div class="row" style="gap:18px;align-items:center">${kcalRing(m.kcal / dp.kcal, 112, 12, `<span class="num" style="font-size:30px">${int(Math.abs(left))}</span><span class="xs mut b" style="margin-top:3px">${left >= 0 ? "kcal restantes" : "kcal en trop"}</span>`)}
@@ -890,6 +896,7 @@ function goalStatus(it) {
   return { ok: false, txt: "" };
 }
 function viewLock() {
+  if (!lockOk && installCard(true)) return `<div class="lock"><div class="logo">${I.flame}</div><div><h1>Ton coach est prêt.</h1></div>${installCard(true)}<button class="link" data-act="lockAnyway">Continuer dans Safari quand même</button></div>`;
   return `<div class="lock"><div class="logo">${I.flame}</div><div><h1>Ton coach est prêt.</h1><p class="mut" style="margin-top:8px">Ton programme est chiffré : sans ton code, personne ne peut le lire, même sur Internet. Entre-le une seule fois sur ce téléphone.</p></div>
   <div class="say"><input id="codeIn" placeholder="Ton code en 5 mots" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Code"><button class="send" data-act="unlock" aria-label="Déverrouiller">${busy ? '<span class="spin"></span>' : I.send}</button></div>
   <button class="link" data-act="demo">Voir la démo sans code</button></div>`;
@@ -923,14 +930,113 @@ function padSheet() {
 function openPad(o) { pad0 = { fresh: true, ...o, v: String(o.v ?? "").replace(".", ",") }; padSheet(); }
 const padNum = () => parseFloat(String(pad0.v).replace(",", ".")) || 0;
 const padShow = () => { const el = document.getElementById("padV"); if (el) el.firstChild.textContent = pad0.v || "0"; };
+function aiCard() {
+  const c = aiCost(), eur = v => v.toLocaleString("fr-FR", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  if (apiKey()) return `<div class="card tight"><div class="lbl">Coach IA</div><div class="b" style="margin-top:2px">${AI_NAME} · effort moyen</div>
+    <div class="sm" style="margin-top:4px">Actif avec ta clé API : repas, coach, séances, bilans, photos. Ce mois : <b>${eur(c.usd)}</b> estimés · ${plural(c.n, "demande")}. La clé reste sur ce téléphone, hors sauvegarde.</div>
+    <div class="row" style="gap:8px;margin-top:10px"><button class="cta soft sm" data-act="testKey">${busy ? '<span class="spin"></span>' : "Tester"}</button><button class="cta soft sm" data-act="delKey">Retirer la clé</button></div></div>`;
+  return `<div class="card tight"><div class="lbl">Coach IA</div><div class="b" style="margin-top:2px">Brancher ${AI_NAME}</div>
+    <div class="sm" style="margin-top:4px">Colle ta clé API Anthropic (elle commence par sk-ant-). L'app l'utilise en effort moyen pour tes repas, le coach, tes séances, tes bilans et tes photos. Payé sur ton compte API, environ 1 à 3 centimes par demande. Mets un plafond de dépense dans la console Anthropic.</div>
+    <div class="say" style="margin-top:10px"><input id="keyIn" type="password" placeholder="sk-ant-…" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Clé API"><button class="send" data-act="saveKey" aria-label="Activer">${busy ? '<span class="spin"></span>' : I.send}</button></div>
+    <div class="xs mut" style="margin-top:8px">Sans clé : tout marche quand même, analyse hors ligne sur le téléphone.</div></div>`;
+}
 function settingsSheet() {
   sheet(`<h3>Réglages</h3>
   <div class="card tight"><div class="lbl">Programme</div><div class="b" style="margin-top:2px">${esc(PLAN.title || PLAN.program.name)}</div><div class="sm mut">${planSrc === "demo" ? "Démo. Déverrouille ton programme avec ton code." : planSrc === "file" ? "Servi en privé dans Claude." : "Déchiffré et gardé sur ce téléphone."}</div></div>
   <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : "Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. Les photos restent hors de la sauvegarde."}</div></div>
-  <div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : Host.kind === "claude" ? "En attente de ton accord : il sera demandé à la première analyse." : "Disponible quand tu ouvres Coach dans l'app Claude, avec ton abonnement. Ici, l'analyse se fait sur le téléphone, hors ligne."}</div></div>
+  ${Host.kind === "claude" ? `<div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : "En attente de ton accord : il sera demandé à la première analyse."}</div></div>` : aiCard()}
   ${hasEnc ? `<button class="cta ${planSrc === "demo" ? "acc" : "soft"} sm" data-act="relock">${I.lock} ${planSrc === "demo" ? "Entrer mon code" : "Recharger mon programme"}</button><div style="height:8px"></div>` : ""}
   ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button></div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
   <button class="cta soft sm" data-act="closeSheet">Fermer</button>`);
+}
+
+/* ================= IA par clé API : Claude Opus 5.5, effort moyen ================= */
+// Hors de Claude, l'app parle directement à l'API Anthropic avec la clé de l'utilisateur, gardée sur ce téléphone seulement.
+const AI_MODEL = "claude-opus-5-5", AI_NAME = "Claude Opus 5.5", KEYK = "coach.apikey", COSTK = "coach.aicost";
+let SDK = null;
+const apiKey = () => { try { return localStorage.getItem(KEYK) || ""; } catch (e) { return ""; } };
+function aiCost(u) {
+  const m = today().slice(0, 7); let c = {}; try { c = JSON.parse(localStorage.getItem(COSTK) || "{}"); } catch (e) {}
+  if (c.m !== m) c = { m, usd: 0, n: 0 };
+  if (u) { // Tarif Opus 5.5 : 4 $ / 20 $ le million de jetons (entrée / sortie, réflexion comprise)
+    c.usd += ((u.input_tokens || 0) * 4 + (u.cache_creation_input_tokens || 0) * 5 + (u.cache_read_input_tokens || 0) * .2 + (u.output_tokens || 0) * 20) / 1e6; c.n++;
+    try { localStorage.setItem(COSTK, JSON.stringify(c)); } catch (e) {}
+  }
+  return c;
+}
+async function apiClient(key = apiKey()) {
+  if (!key) throw Object.assign(new Error("no key"), { code: "no_key" });
+  SDK ||= (await import("./vendor/anthropic.js")).default;
+  return new SDK({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 120000 });
+}
+const apiReq = (content, { format, max = 6000 } = {}) => ({
+  model: AI_MODEL, max_tokens: max, thinking: { type: "adaptive" }, output_config: { effort: "medium", ...(format ? { format } : {}) },
+  betas: ["server-side-fallback-2026-07-01"], fallbacks: "default", // si Opus 5.5 décline, Anthropic relance sur le modèle de secours recommandé
+  messages: [{ role: "user", content }],
+});
+function apiErr(e) {
+  if (e?.code && !e?.status) return e;
+  const is = n => SDK?.[n] && e instanceof SDK[n];
+  const code = is("AuthenticationError") || is("PermissionDeniedError") ? "bad_key" : is("RateLimitError") ? "rate_limited" : is("APIConnectionError") ? "offline" : is("BadRequestError") ? "bad_request" : "api";
+  return Object.assign(new Error(e?.error?.error?.message || e?.message || "api"), { code, status: e?.status });
+}
+function apiText(msg) {
+  if (msg.stop_reason === "refusal") throw Object.assign(new Error("refusal"), { code: "refusal" });
+  const c = msg.content, last = c.map(b => b.type).lastIndexOf("fallback");
+  const text = c.slice(last + 1).filter(b => b.type === "text").map(b => b.text).join("").trim();
+  if (!text) throw Object.assign(new Error("empty"), { code: msg.stop_reason === "max_tokens" ? "too_long" : "empty" });
+  return text;
+}
+async function apiStream(content, onText, opts) {
+  const c = await apiClient(); let text = "";
+  try {
+    const st = c.beta.messages.stream(apiReq(content, opts));
+    for await (const ev of st) {
+      if (ev.type === "content_block_start" && ev.content_block.type === "fallback") text = "";
+      else if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") { text += ev.delta.text; onText?.(text); }
+    }
+    const msg = await st.finalMessage(); aiCost(msg.usage);
+    return { text: apiText(msg), model: msg.model };
+  } catch (e) { throw apiErr(e); }
+}
+const apiSample = Object.assign(prompt => apiStream(prompt), {
+  json: async (prompt, schema) => JSON.parse((await apiStream(prompt, null, schema ? { format: { type: "json_schema", schema } } : {})).text),
+  stream: (content, onText, opts) => apiStream(content, onText, opts),
+  api: true,
+});
+function aiBoot() { if (!window.claude && apiKey()) Host.sample = apiSample; }
+function aiWhy(e) {
+  return { bad_key: "Clé refusée par Anthropic. Vérifie-la ou crées-en une nouvelle.", rate_limited: "Trop de demandes d'un coup. Réessaie dans une minute.", offline: "Pas de réseau. Réessaie une fois connecté.",
+    refusal: "Claude a refusé cette demande.", too_long: "Réponse trop longue, coupée. Reformule plus court.", no_key: "Aucune clé API sur ce téléphone.",
+    bad_request: "Anthropic refuse la demande : " + String(e?.message || "").slice(0, 140), not_granted: "Pas d'accord pour Claude." }[e?.code] || "Claude n'a pas répondu. Réessaie.";
+}
+// Sorties de l'IA par zone : survivent aux rafraîchissements de l'écran, s'affichent en direct pendant la réponse.
+const AIOUT = {};
+const aiShow = id => { const o = AIOUT[id]; return !o ? "" : o.err ? note("warn", esc(o.err)) : o.text ? note("ai", `<div style="white-space:pre-wrap">${esc(o.text)}</div>${o.live ? "" : `<div class="xs mut" style="margin-top:6px">${esc(o.by || "Claude")}</div>`}`) : note("ai", `<span class="spin"></span> ${esc(o.wait || "Le coach réfléchit…")}`); };
+const aiPaint = id => { const el = document.getElementById(id); if (el) el.innerHTML = aiShow(id); };
+async function aiInto(id, content, wait, opts) {
+  if (!Host.sample) return; AIOUT[id] = { wait, live: true }; aiPaint(id);
+  try {
+    const r = Host.sample.stream ? await Host.sample.stream(content, t => { AIOUT[id] = { text: t, live: true }; aiPaint(id); }, opts) : await Host.sample(content);
+    AIOUT[id] = { text: r.text, by: Host.sample.api ? `${AI_NAME} · effort moyen` + (r.model && r.model !== AI_MODEL ? ` (relayé par ${r.model})` : "") : "Claude" };
+  } catch (e) { AIOUT[id] = { err: aiWhy(e) }; }
+  aiPaint(id);
+}
+
+/* ---------- Installation sur l'écran d'accueil ---------- */
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+let hideInstall = false, lockOk = false;
+function installCard(lock = false) {
+  if (window.claude || installed() || !isIOS || (hideInstall && !lock)) return "";
+  const step = (n, t) => `<div class="row" style="gap:12px;align-items:flex-start;margin-top:12px"><span class="istep">${n}</span><div class="sm">${t}</div></div>`;
+  return `<div class="card install"><div class="lbl">Installe Coach sur ton iPhone</div><div class="b" style="margin-top:4px">4 gestes, une seule fois. Ensuite tu l'ouvres depuis son icône, comme une vraie app.</div>
+    ${step(1, "<b>Ouvre cette page dans Safari.</b> Si tu la lis dans Claude, Gmail ou une autre app : touche ⋯ ou la boussole, puis « Ouvrir dans Safari ». Ou copie le lien ci-dessous et colle-le dans Safari.")}
+    ${step(2, "Dans Safari, touche <b>⋯</b> en bas à droite, puis <b>Partager</b> (ou directement le bouton Partager, le carré avec une flèche).")}
+    ${step(3, "Touche <b>Sur l'écran d'accueil</b>. Fais défiler la liste vers le bas si tu ne le vois pas.")}
+    ${step(4, "Laisse <b>Ouvrir comme app web</b> activé, touche <b>Ajouter</b>. L'icône Coach apparaît : ouvre-la.")}
+    <div class="sm mut" style="margin-top:12px">${lock ? "Entre ton code dans l'app installée, pas ici : Safari et l'app ne partagent pas leurs données." : "L'app installée repart de zéro : Safari et l'app ne partagent pas leurs données. Fais-le avant de noter quoi que ce soit."}</div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="cta acc sm" data-act="copyLink">${I.check} Copier le lien</button>${lock ? "" : `<button class="cta soft sm" data-act="laterInstall">Plus tard</button>`}</div></div>`;
 }
 
 /* ================= IA (dans Claude, avec l'abonnement) ================= */
@@ -944,6 +1050,10 @@ Mangé aujourd'hui (il est ${nowHM()}) : ${d.meals.map(x => `${x.time} ${x.name}
 Total : ${int(m.kcal)} kcal, ${int(m.protein)} g P, ${int(m.carbs)} g G, ${int(m.fat)} g L.
 Séance : ${s.done ? "faite (" + s.pd.name + ")" : s.rest ? "jour de repos" : "prévue : " + (s.pd?.name || "")}.`;
 }
+const MEAL_SCHEMA = { type: "object", additionalProperties: false, required: ["items", "time", "advice"], properties: {
+  items: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "kcal", "protein", "carbs", "fat", "ecart"],
+    properties: { name: { type: "string" }, kcal: { type: "number" }, protein: { type: "number" }, carbs: { type: "number" }, fat: { type: "number" }, ecart: { type: "boolean" } } } },
+  time: { type: "string" }, advice: { type: "string" } } };
 async function aiMeal(text) {
   const prompt = `Tu es le coach nutrition de l'utilisateur. Réponds en français, tutoiement, ton direct.
 Transforme ce qu'il dit avoir mangé en aliments avec quantités réalistes et valeurs estimées. Viande, riz et patate douce : poids crus sauf mention « cuit ». Un élément par aliment. Quantité absente : portion standard, indiquée dans le nom (ex. « Riz cuit · 200 g »).
@@ -954,7 +1064,7 @@ Réponds UNIQUEMENT avec ce JSON : {"items":[{"name":"","kcal":0,"protein":0,"ca
 Contexte :
 ${planContext(today())}
 Message : """${text.slice(0, 600)}"""`;
-  const r = await Host.sample.json(prompt);
+  const r = await Host.sample.json(prompt, MEAL_SCHEMA);
   if (!r || !Array.isArray(r.items)) throw new Error("format");
   return r;
 }
@@ -964,7 +1074,7 @@ async function submitMeal(textArg, localOnly = false) {
   if (Host.sample && !localOnly) {
     busy = true; render(); restore("mealText", text);
     try { const r = await aiMeal(text); res = { items: r.items.filter(i => i && i.name).map(i => ({ name: String(i.name).slice(0, 80), kcal: Math.round(+i.kcal || 0), prot: round2(+i.protein || 0), carbs: round2(+i.carbs || 0), fat: round2(+i.fat || 0), ecart: !!i.ecart, food: norm(i.name) })), unknown: [], time: /^\d{1,2}:\d{2}$/.test(r.time || "") ? r.time.padStart(5, "0") : null, advice: String(r.advice || "").slice(0, 400), ai: true }; }
-    catch (e) { why = e?.code === "rate_limited" ? "Claude est très demandé : analyse sur l'appareil." : e?.code === "not_granted" ? "Pas d'accord pour Claude : analyse sur l'appareil." : "Claude n'a pas répondu : analyse sur l'appareil."; if (e?.code === "not_granted") Host.sample = null; }
+    catch (e) { why = aiWhy(e) + " Analyse sur l'appareil."; if (e?.code === "not_granted") Host.sample = null; }
     busy = false;
   }
   if (!res) res = parseLocal(text);
@@ -981,24 +1091,20 @@ async function submitMeal(textArg, localOnly = false) {
   else if (why) setTimeout(() => toast(why), 2700);
 }
 function coachSheet() {
-  sheet(`<h3>Demander au coach</h3><p class="sm mut" style="margin:-6px 2px 12px">Claude connaît ton plan et ta journée. Réponse avec ton abonnement.</p>
+  sheet(`<h3>Demander au coach</h3><p class="sm mut" style="margin:-6px 2px 12px">Claude connaît ton plan, ta journée et tes 7 derniers jours. ${Host.sample?.api ? `${AI_NAME}, effort moyen, avec ta clé API.` : "Réponse avec ton abonnement."}</p>
   <div class="quick" style="margin:0 0 12px;padding:0;flex-wrap:wrap">${["Que manger ce soir ?", "Je suis fatigué, j'adapte quoi ?", "Bilan de ma semaine", "J'ai faim, quoi prendre ?"].map(q => `<button class="pill" data-act="ask" data-q="${q}">${q}</button>`).join("")}</div>
   <div class="say"><textarea id="askText" rows="1" placeholder="Ta question" aria-label="Question"></textarea><button class="send" data-act="ask" aria-label="Envoyer">${I.send}</button></div>
-  <div id="askOut" style="margin-top:12px"></div>`);
+  <div id="askOut" style="margin-top:12px">${aiShow("askOut")}</div>`);
 }
-async function ask(q) {
-  const out = document.getElementById("askOut"); if (!q || !out || !Host.sample) return;
-  out.innerHTML = note("ai", '<span class="spin"></span> Le coach réfléchit…');
+async function ask(q, extra = "") {
+  if (!q || !Host.sample) return;
   const k = today(), A = analysis();
   const recent = Object.keys(S.days).sort().slice(-7).map(x => { const d = S.days[x], m = macros(d.meals); return `${x} : ${int(m.kcal)} kcal, ${int(m.protein)} g P${d.workout ? ", séance " + d.workout.name : ""}`; }).join(" | ");
-  try {
-    const r = await Host.sample(`Tu es le coach sport et nutrition de l'utilisateur. Français, tutoiement, direct, concret, 120 mots maximum, pas de titre. Tu t'appuies sur son plan ci-dessous et tu ne contredis pas ses règles. Pas de conseil médical : en cas de symptôme, renvoie vers un médecin.
+  await aiInto("askOut", `Tu es le coach sport et nutrition de l'utilisateur. Français, tutoiement, direct, concret, ${extra ? 180 : 120} mots maximum, pas de titre. Tu t'appuies sur son plan ci-dessous et tu ne contredis pas ses règles. Pas de conseil médical : en cas de symptôme, renvoie vers un médecin.
 ${planContext(k)}
 Poids moyen 7 j : ${A.a0 != null ? fmt(A.a0) + " kg" : "inconnu"}${A.loss1 != null ? `, variation ${fmt(-A.loss1, 2)} kg/sem` : ""}.
-7 derniers jours : ${recent}
+7 derniers jours : ${recent}${extra ? "\n" + extra : ""}
 Question : """${q.slice(0, 500)}"""`);
-    out.innerHTML = note("ai", `<div style="white-space:pre-wrap">${esc(r.text)}</div>`);
-  } catch (e) { out.innerHTML = note("warn", e?.code === "rate_limited" ? "Trop de questions d'un coup : réessaie dans une minute." : "Le coach n'a pas pu répondre."); }
 }
 
 /* ================= Actions ================= */
@@ -1083,11 +1189,30 @@ const A = {
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); },
   import: () => document.getElementById("imp")?.click(),
   askCoach: () => coachSheet(),
+  bilanAI: () => { const kind = S.ui.bil || "w", off = S.ui.boff || 0; delete AIOUT.askOut; coachSheet(); ask("Analyse ce bilan et donne-moi les 3 ajustements concrets pour la période suivante (entraînement, nutrition, récupération), sans sortir des règles de mon plan.", bilanBrief(kind, off)); },
+  photoAI: async d => { if (!Host.sample?.api) return; const id = `pa-${d.a}-${d.b}`, A = S.photos.find(p => p.id === d.a), B = S.photos.find(p => p.id === d.b); if (!A || !B) return;
+    AIOUT[id] = { wait: "Préparation des photos…", live: true }; aiPaint(id);
+    let im; try { im = await Promise.all([A, B].map(async p => b64of(await shrink(await PDB.get(p.id), 1024)))); } catch (e) { AIOUT[id] = { err: "Photo illisible sur ce téléphone." }; aiPaint(id); return; }
+    const wa = avg7(A.d, 1), wb = avg7(B.d, 1), ph = phaseNear(B.d), img = data => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
+    aiInto(id, [{ type: "text", text: `Photo 1, avant : ${longDate(A.d)}${wa != null ? `, poids moyen ${fmt(wa)} kg` : ""}.` }, img(im[0]), { type: "text", text: `Photo 2, après : ${longDate(B.d)}${wb != null ? `, poids moyen ${fmt(wb)} kg` : ""}.` }, img(im[1]),
+      { type: "text", text: `Tu es son coach. Ce sont deux photos de progression de l'utilisateur, même pose (${poseName(A.pose)}), à ${plural(diffDays(A.d, B.d), "jour")} d'écart. Phase actuelle de son plan : ${ph?.name || "?"}. Français, tutoiement, direct, 120 mots maximum, pas de titre. Dis ce qui a visiblement changé (silhouette, taille, épaules, dos, définition), ce qui n'a pas bougé, et ce que ça dit de sa phase. Reste factuel et prudent : la lumière, l'angle et la distance trompent, signale-le s'ils diffèrent. N'invente pas de pourcentage de gras, ne juge pas le corps, pas de conseil médical.` }], "Claude compare tes photos…"); },
+  saveKey: async () => { const k = val("keyIn").trim(); if (!k || busy) return;
+    if (!/^sk-ant-/.test(k)) { toast("Ce n'est pas une clé Anthropic : elle commence par sk-ant-."); return; }
+    busy = true; settingsSheet(); restore("keyIn", k);
+    try { const c = await apiClient(k), st = c.beta.messages.stream(apiReq("Réponds seulement : OK", { max: 2000 })), msg = await st.finalMessage(); aiCost(msg.usage); apiText(msg);
+      localStorage.setItem(KEYK, k); Host.sample = apiSample; busy = false; settingsSheet(); render(); toast(`Clé OK · ${AI_NAME} répond`); }
+    catch (e) { busy = false; settingsSheet(); restore("keyIn", k); toast(aiWhy(apiErr(e))); } },
+  testKey: async () => { if (busy) return; busy = true; settingsSheet();
+    try { const r = await apiStream("Réponds seulement : OK", null, { max: 2000 }); busy = false; settingsSheet(); toast(`${AI_NAME} répond : ${r.text.slice(0, 20)}`); }
+    catch (e) { busy = false; settingsSheet(); toast(aiWhy(e)); } },
+  delKey: () => { try { localStorage.removeItem(KEYK); } catch (e) {} if (Host.kind !== "claude") Host.sample = null; settingsSheet(); render(); toast("Clé retirée de ce téléphone."); },
+  copyLink: () => { const u = location.href.split("#")[0]; (navigator.clipboard?.writeText(u) || Promise.reject()).then(() => toast("Lien copié. Colle-le dans la barre de Safari."), () => toast(u)); },
+  laterInstall: () => { hideInstall = true; render(); },
+  lockAnyway: () => { lockOk = true; render(); },
   ask: d => { const q = d.q || val("askText").trim(); if (q) ask(q); },
-  aiWorkout: async () => { const out = document.getElementById("aiOut"), s = S.lastSummary; if (!out || !s || !Host.sample) return; out.innerHTML = note("ai", '<span class="spin"></span> Analyse…');
-    try { const hist = s.recs.map(x => `${x.name} : ${history(x.name).slice(-4).map(z => z.k.slice(5) + " " + z.sets.map(y => y.reps + "×" + y.kg).join(", ")).join(" | ")}`).join("\n");
-      const r = await Host.sample(`Tu es un coach de musculation. Français, tutoiement, direct. Règles du programme : ${PLAN.program.rules.map(x => x.t + " : " + x.d).join(" ")}\nAnalyse la séance et donne 3 conseils courts pour la prochaine (charges, répétitions, technique, récupération). Pas de titre, 90 mots maximum.\nSéance ${s.name}, ${Math.round(s.dur / 60000)} min, ${s.sets} séries, ${int(s.volume)} kg.\nHistorique (date reps×kg) :\n${hist}`);
-      out.innerHTML = note("ai", `<div style="white-space:pre-wrap">${esc(r.text)}</div>`); } catch (e) { out.innerHTML = note("warn", "Le coach n'a pas pu répondre."); } },
+  aiWorkout: () => { const s = S.lastSummary; if (!s || !Host.sample) return;
+    const hist = s.recs.map(x => `${x.name} : ${history(x.name).slice(-4).map(z => z.k.slice(5) + " " + z.sets.map(y => y.reps + "×" + y.kg).join(", ")).join(" | ")}`).join("\n");
+    aiInto("aiOut", `Tu es un coach de musculation. Français, tutoiement, direct. Règles du programme : ${PLAN.program.rules.map(x => x.t + " : " + x.d).join(" ")}\nAnalyse la séance et donne 3 conseils courts pour la prochaine (charges, répétitions, technique, récupération). Pas de titre, 90 mots maximum.\nSéance ${s.name}, ${Math.round(s.dur / 60000)} min, ${s.sets} séries, ${int(s.volume)} kg.\nHistorique (date reps×kg) :\n${hist}`, "Analyse de ta séance…"); },
   dictate: () => { const dz = Host.dict; if (!dz) return;
     if (dictating) { dz.stop().catch(() => {}); return; }
     try { dz.start().catch(e => { if (e?.code === "not_granted") { Host.dict = null; render(); } }); } catch (e) {} },
@@ -1099,7 +1224,7 @@ function go(t) { tab = t; render(); window.scrollTo(0, 0); }
 function render() {
   memo = null;
   const app = document.getElementById("app");
-  const keep = ["mealText", "codeIn"].map(id => [id, document.getElementById(id)?.value]);
+  const keep = ["mealText", "codeIn", "keyIn"].map(id => [id, document.getElementById(id)?.value]);
   if (locked) { app.innerHTML = viewLock(); document.getElementById("tabs").innerHTML = ""; document.getElementById("restbox").innerHTML = ""; lastTab = "lock"; return; }
   app.innerHTML = { today: viewToday, gym: viewGym, food: viewFood, track: viewTrack }[tab]();
   for (const [id, v] of keep) if (v && !busy) restore(id, v);
@@ -1147,6 +1272,7 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
   await loadPlan();
   if (S.active) tab = "gym";
   try { if (!window.indexedDB) photosOK = false; else await Promise.race([PDB.open(), new Promise((_, rej) => setTimeout(() => rej(0), 3000))]); } catch (e) { photosOK = false; }
+  aiBoot();
   render();
   checkpointPopup();
   claudeBoot();
