@@ -1,4 +1,4 @@
-const CACHE = "coach-v3";
+const CACHE = "coach-v4";
 const FONTS = ["BarlowCondensed-500", "BarlowCondensed-600", "BarlowCondensed-700", "BarlowCondensed-700i", "BarlowCondensed-800", "BarlowCondensed-800i", "Figtree-400-800"].map(f => `fonts/${f}.woff2`);
 const FILES = ["./", "index.html", "app.js", "data.js", "plan.enc", "manifest.json", "icon-180.png", "icon-512.png", ...FONTS];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
