@@ -50,6 +50,11 @@ function migrate(s) {
   if (!m.next || typeof m.next !== "object") m.next = {};
   if (m.active && !m.active.v3) { m.active = null; m.rest = null; }
   for (const f of ["ai", "program", "goals", "exercises", "advice", "planText"]) delete m[f];
+  if (m.gar != null) { const g = m.gar; if (!isObj(g)) delete m.gar; else { // données de la montre : une entrée abîmée est ignorée
+    for (const f of ["d", "a"]) if (!isObj(g[f])) g[f] = {}; if (!Array.isArray(g.w)) g.w = [];
+    for (const k in g.d) if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !isObj(g.d[k])) delete g.d[k];
+    for (const id in g.a) { const a = g.a[id]; if (!isObj(a) || typeof a.k !== "string" || typeof a.cd !== "string" || typeof a.t !== "string") delete g.a[id]; }
+    g.w = g.w.filter(k => typeof k === "string"); } }
   return m;
 }
 let S = (() => { const raw = LS.get(KEY); try { return migrate(JSON.parse(raw)); } catch (e) { if (raw) LS.set(KEY + ".broken", raw); return fresh(); } })(); // illisible : gardé à part, jamais écrasé
@@ -239,6 +244,8 @@ const I = {
   star: ic('<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>'),
   target: ic('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>'),
   book: ic('<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 19V5"/>'),
+  watch: ic('<rect x="6" y="6" width="12" height="12" rx="3.5"/><path d="M9 6l.8-3.5h4.4L15 6M9 18l.8 3.5h4.4L15 18M12 9.5V12l1.6 1.2"/>'),
+  sync: ic('<path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"/>'),
 };
 const small = (svg, s = 16) => svg.replace("<svg", `<svg style="width:${s}px;height:${s}px"`);
 
@@ -504,7 +511,7 @@ const byD = (a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0;
 const monday = k => addDays(k, -((dOf(k).getDay() + 6) % 7));
 const startKey = () => PLAN.start || PLAN.phases[0]?.from || today();
 // Premier jour noté : début du plan, ou premier jour où l'app a servi s'il a commencé après. Les jours d'avant ne sont pas des zéros.
-const scoreFrom = () => M("from", () => { const s0 = startKey(), wd = new Set(S.weights.map(w => w.d));
+const scoreFrom = () => M("from", () => { const s0 = startKey(), wd = new Set(S.weights.filter(w => w.src !== "garmin").map(w => w.d)); // une pesée de la balance n'est pas une journée où l'app a servi
   return Object.keys(S.days).filter(k => { const d = S.days[k]; return k >= s0 && (d.meals?.length || d.sets?.length || d.workout || d.acts?.length || wd.has(k) || Object.values(d.checks || {}).some(Boolean)); }).sort()[0] || s0; });
 const planned = k => progDays().some(x => x.dow === dow(k));
 function allKeys() { return M("keys", () => { const s = new Set(Object.keys(S.days)); for (const a of [S.weights, S.waist, S.photos]) for (const x of a) s.add(x.d); return [...s].filter(k => k <= today()).sort(); }); }
@@ -566,7 +573,7 @@ function periodStats(from, to) {
     prot: logged.length ? sum(logged, k => mk(k).protein) / logged.length : null, planProt: logged.length ? sum(logged, k => dayPlan(k).p) / logged.length : null,
     hab: sum(sc, s => s.hd) / Math.max(1, sum(sc, s => s.hn)), weighN: S.weights.filter(w => w.d >= from && w.d <= end).length,
     w0: avg7(addDays(from, -1), 2), w1: avg7(end, 2), waist0: waistPrev || waistIn[0], waist1: waistIn[waistIn.length - 1],
-    photos: new Set(S.photos.filter(p => p.d >= from && p.d <= end).map(p => p.d)).size, xp: sum(ks, dayXP), cheats: ks.reduce((n, k) => n + peek(k).meals.filter(m => m.kind === "cheat").length, 0),
+    photos: new Set(S.photos.filter(p => p.d >= from && p.d <= end).map(p => p.d)).size, xp: sum(ks, dayXP), gar: garPeriod(from, end), cheats: ks.reduce((n, k) => n + peek(k).meals.filter(m => m.kind === "cheat").length, 0),
   };
 }
 const grade = s => s >= 90 ? "A+" : s >= 80 ? "A" : s >= 70 ? "B" : s >= 55 ? "C" : "D";
@@ -658,7 +665,7 @@ function bilanHTML(kind, off) {
     const d = dayScore(P.from), rows = [["Séance", d.train, 40, d.pl ? (peek(P.from).workout ? "faite" : P.from === t ? "à faire" : "manquée") : "repos prévu"], ["Calories", d.kcal, 25, d.logged ? `${int(d.m.kcal)} / ${int(d.dp.kcal)} kcal` : "rien noté"], ["Protéines", d.prot, 20, `${int(d.m.protein)} / ${d.dp.p} g`], ["Habitudes", d.hab, 15, `${d.hd}/${d.hn}`]];
     return `<div class="bhead"><div><div class="lbl">${esc(P.label)}</div><div class="num big">${d.total}<small>/100</small></div></div><div class="grade" style="--g:${gradeCol(d.total)}">${grade(d.total)}</div></div>
     ${rows.map(([l, v, mx, tx]) => `<div class="brow"><span class="b sm">${l}</span><span class="xs mut grow">${tx}</span><span class="num">${v}<small>/${mx}</small></span></div>${bar(v / mx, v >= mx ? "var(--ok)" : v ? "var(--warn)" : "var(--s3)")}`).join("")}
-    <div class="xs mut" style="margin-top:10px">${d.total >= 70 ? "Journée validée : elle compte pour ta série." : `Il faut 70 pour valider la journée. ${P.from === t ? "Encore " + (70 - d.total) + " points." : ""}`} · +${dayXP(P.from)} XP</div>`;
+    <div class="xs mut" style="margin-top:10px">${d.total >= 70 ? "Journée validée : elle compte pour ta série." : `Il faut 70 pour valider la journée. ${P.from === t ? "Encore " + (70 - d.total) + " points." : ""}`} · +${dayXP(P.from)} XP</div>${(() => { const r = gDay(P.from); const x = r ? [r.st != null ? `${int(r.st)} pas` : "", r.sl?.s ? `sommeil ${hDur(r.sl.s)}` : "", r.rhr ? `FC repos ${r.rhr}` : "", r.hv?.n ? `VFC ${r.hv.n} ms` : ""].filter(Boolean) : []; return x.length ? `<div class="xs mut" style="margin-top:6px">Montre : ${x.join(" · ")}</div>` : ""; })()}`;
   }
   const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
   if (s.plannedN) (s.done >= s.plannedN ? good : bad).push(s.done >= s.plannedN ? `Toutes les séances faites (${s.done}/${s.plannedN}).` : `${plural(s.plannedN - s.done, "séance manquée", "séances manquées")}. Règle du plan : tu la fais à la place de la suivante.`);
@@ -669,11 +676,13 @@ function bilanHTML(kind, off) {
   if (s.kcal != null && Math.abs(s.kcal - s.planKcal) > 150) bad.push(`Calories : ${s.kcal > s.planKcal ? "+" : "−"}${int(Math.abs(s.kcal - s.planKcal))} kcal par jour par rapport au plan.`); else if (s.kcal != null) good.push("Calories dans le plan.");
   if (s.days >= 5 && s.weighN < Math.floor(s.days / 7 * 3)) bad.push(`${plural(s.weighN, "pesée")} : il en faut 3 par semaine pour lire la tendance.`);
   if (s.hab < .6 && s.days >= 3) bad.push(`Habitudes tenues à ${Math.round(s.hab * 100)} %.`);
+  const G = s.gar; if (G?.sl.n >= 3) (G.sl.v >= 7 * 3600 ? good : bad).push(G.sl.v >= 7 * 3600 ? `Sommeil moyen ${hDur(G.sl.v)} : bon pour la récup.` : `Sommeil moyen ${hDur(G.sl.v)} : sous 7 h, la récup et les résultats en pâtissent. Avance ton coucher d'abord.`);
   const kp = [[`${s.done}<small>/${s.plannedN}</small>`, "séances"], [`${fmt(s.vol / 1000)}<small> t</small>`, "soulevées"], [s.prs.length, "records"], [s.kcal != null ? int(s.kcal) : "—", "kcal / jour"], [s.prot != null ? `${pct(s.prot, s.planProt)}<small> %</small>` : "—", "protéines"],
     [s.w0 != null && s.w1 != null ? `${s.w1 <= s.w0 ? "−" : "+"}${fmt(Math.abs(s.w1 - s.w0))}<small> kg</small>` : s.w1 != null ? `${fmt(s.w1)}<small> kg</small>` : "—", s.w0 != null && s.w1 != null ? "poids moyen" : "poids"]];
   const coach = kind === "w" && off === 0 ? coachCalls() : [];
   return `<div class="bhead"><div><div class="lbl">${esc(P.label)} · ${shortDate(s.start)} → ${shortDate(s.end)}</div><div class="num big">${s.days ? `${g}<small>/100</small>` : "—"}</div><div class="xs mut">${s.days ? `${s.valid}/${s.days} ${s.days > 1 ? "jours validés" : "jour validé"}` : "Note dès le premier jour validé"}${s.live && s.days ? " · aujourd'hui compté une fois validé" : ""} · +${int(s.xp)} XP</div></div>${s.days ? `<div class="grade" style="--g:${gradeCol(g)}">${grade(g)}</div>` : ""}</div>
   <div class="kgrid">${kp.map(([v, l]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div></div>`).join("")}</div>
+  ${G ? `<div class="lbl" style="margin:14px 0 6px">Ta montre</div><div class="kgrid">${[[G.st.v != null ? int(G.st.v) : "—", "pas / jour"], [G.sl.v != null ? hDur(G.sl.v) : "—", "sommeil / nuit"], [G.rhr.v != null ? `${Math.round(G.rhr.v)}<small> bpm</small>` : "—", "FC au repos"], [G.hv.v != null ? `${Math.round(G.hv.v)}<small> ms</small>` : "—", "VFC"], [G.ka.v != null ? int(G.ka.v) : "—", "kcal actives / jour"], [G.nAct, G.nAct > 1 ? "activités cardio" : "activité cardio"]].map(([v, l]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div></div>`).join("")}</div>` : ""}
   ${s.ups.length ? `<div class="lbl" style="margin:14px 0 6px">Tes plus gros progrès</div>${s.ups.slice(0, 3).map(u => `<div class="brow"><span class="sm b grow">${esc(u.name)}</span><span class="xs mut">${fmt(u.a.kg)}×${u.a.reps} → </span><span class="num" style="color:var(--ok)">${fmt(u.b.kg)}×${u.b.reps}</span></div>`).join("")}` : ""}
   ${good.length ? `<div class="lbl" style="margin:14px 0 6px">Ce qui a marché</div>${good.map(x => note("ok", x)).join("")}` : ""}
   ${bad.length ? `<div class="lbl" style="margin:14px 0 6px">À corriger</div>${bad.map(x => note("warn", x)).join("")}` : ""}
@@ -688,7 +697,7 @@ function bilansCard() {
 }
 function bilanBrief(kind, off) {
   const P = periodOf(kind, off), s = periodStats(P.from, P.to), ad = adaptive(), n = v => v != null ? int(v) : "?";
-  return `Bilan ${P.label} (${s.start} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (période d'avant ${int(s.prevVol)} kg), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.`;
+  return `Bilan ${P.label} (${s.start} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (période d'avant ${int(s.prevVol)} kg), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.${s.gar ? ` Montre : ${s.gar.st.v != null ? int(s.gar.st.v) : "?"} pas/jour, sommeil ${s.gar.sl.v != null ? hDur(s.gar.sl.v) : "?"} par nuit, FC au repos ${s.gar.rhr.v != null ? Math.round(s.gar.rhr.v) : "?"}, VFC ${s.gar.hv.v != null ? Math.round(s.gar.hv.v) + " ms" : "?"}, ${plural(s.gar.nAct, "activité cardio", "activités cardio")}, ${s.gar.im} min intensives.` : ""}`;
 }
 function badgesCard() {
   const B = badgeList(), ok = B.filter(b => b.ok), next = B.filter(b => !b.ok && !b.goal).sort((a, b) => b.v / b.n - a.v / b.n).slice(0, 3);
@@ -778,7 +787,7 @@ function photoViewSheet(id) {
 function formSheet(id) {
   sheet(`<h3>Comment tu te sens ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Je cale ta séance là-dessus.</p>
   <div class="forms">${[["vide", "Vidé", "😮‍💨"], ["ok", "Normal", "🙂"], ["top", "En forme", "🔥"]].map(([f, l, e]) => `<button class="formb" data-act="startForm" data-id="${id}" data-f="${f}"><span class="emo">${e}</span>${l}</button>`).join("")}</div>
-  ${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(S.deload.to)} : une série de moins partout.`)}` : ""}
+  ${garFormNote()}${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(S.deload.to)} : une série de moins partout.`)}` : ""}
   <div style="height:14px"></div><button class="cta soft sm" data-act="startLate" data-id="${id}">${I.check} Déjà faite : la noter sans chrono</button>`);
 }
 function checkpointPopup() {
@@ -841,7 +850,7 @@ function viewToday() {
   const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal;
   const tips = foodTips(k), rem = p ? [] : PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
   const adv = S.ui.advice?.k === k ? S.ui.advice.t : "";
-  return header(p ? "Correction" : "Aujourd'hui", p ? "Jour passé" : PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + (p ? "" : installCard()) + dayBar(k) + weekStrip(k) + sessionHero(k) + progressCard() + (p ? "" : backupCard()) + `
+  return header(p ? "Correction" : "Aujourd'hui", p ? "Jour passé" : PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + (p ? "" : installCard()) + dayBar(k) + weekStrip(k) + sessionHero(k) + garTodayCard(k) + progressCard() + (p ? "" : backupCard()) + `
   ${Host.note ? note("warn", esc(Host.note)) + '<div style="height:12px"></div>' : ""}
   <button class="card tap" data-act="go" data-t="food" style="text-align:left">
     <div class="row" style="gap:18px;align-items:center">${kcalRing(m.kcal / dp.kcal, 112, 12, `<span class="num" style="font-size:30px">${int(Math.abs(left))}</span><span class="xs mut b" style="margin-top:3px">${left >= 0 ? "kcal restantes" : "kcal en trop"}</span>`)}
@@ -978,8 +987,9 @@ function viewTrack() {
     <button class="btn main" data-act="weight" data-today="1">${I.plus} Pesée</button></div>
     <div style="margin-top:14px">${lineChart(pts, { avg: avgPts, target: tgt })}</div>
     <p class="xs mut" style="margin-top:8px">${esc(PLAN.tracking.weigh)}</p>
-    ${ws.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une pesée, en ajouter une oubliée +</summary><div class="list" style="margin-top:8px">${ws.slice(-14).reverse().map(w => `<button class="log" data-act="editWeight" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span><span class="num" style="font-size:17px">${fmt(w.kg)} kg</span></button>`).join("")}</div><button class="btn" style="margin-top:8px" data-act="weight" data-today="1" data-other="1">${I.plus} Pesée d'un autre jour</button></details>` : ""}</div>
+    ${ws.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une pesée, en ajouter une oubliée +</summary><div class="list" style="margin-top:8px">${ws.slice(-14).reverse().map(w => `<button class="log" data-act="editWeight" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span>${w.src === "garmin" ? '<span class="xs mut">balance Garmin</span>' : ""}<span class="num" style="font-size:17px">${fmt(w.kg)} kg</span></button>`).join("")}</div><button class="btn" style="margin-top:8px" data-act="weight" data-today="1" data-other="1">${I.plus} Pesée d'un autre jour</button></details>` : ""}</div>
   ${adaptCard()}
+  ${garTrackCard()}
   ${rule ? `<div class="card"><div class="lbl" style="margin-bottom:8px">Ce que tu fais cette semaine</div>${note(rule.kcal ? "warn" : rule.wait ? "info" : "ok", esc(rule.do))}${canApply ? `<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">Appliquer au plan</button>` : ""}
     ${S.adjust.filter(x => x.phase === A.ph.id && !x.end).map(x => `<div class="row" style="margin-top:10px"><span class="sm grow">Actif depuis le ${shortDate(x.d)} : ${esc(x.text)}</span><button class="btn" data-act="rmAdj" data-id="${x.id}">Retirer</button></div>`).join("")}
     ${(PLAN.tracking.manual || []).length ? `<details style="margin-top:12px"><summary class="sm b mut">Autres signaux à surveiller +</summary>${PLAN.tracking.manual.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</details>` : ""}</div>` : ""}
@@ -1067,7 +1077,7 @@ function settingsSheet() {
   sheet(`<h3>Réglages</h3>
   <div class="card tight"><div class="lbl">Programme</div><div class="b" style="margin-top:2px">${esc(PLAN.title || PLAN.program.name)}</div><div class="sm mut">${planSrc === "demo" ? "Démo. Déverrouille ton programme avec ton code." : planSrc === "file" ? "Servi en privé dans Claude." : "Déchiffré et gardé sur ce téléphone."}</div></div>
   <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : `Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. ${S.ui.lastBackup ? `Dernière sauvegarde : ${S.ui.lastBackup === today() ? "aujourd'hui" : `il y a ${plural(diffDays(S.ui.lastBackup, today()), "jour")}`}.` : "<b>Jamais sauvegardées.</b>"} Les photos restent hors du fichier : « Mes photos » les met dans l'app Photos.`}</div></div>
-  ${Host.kind === "claude" ? `<div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : "En attente de ton accord : il sera demandé à la première analyse."}</div></div>` : aiCard()}
+  ${Host.kind === "claude" ? `<div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : "En attente de ton accord : il sera demandé à la première analyse."}</div></div>` : aiCard() + garSetCard()}
   ${hasEnc ? `<button class="cta ${planSrc === "demo" ? "acc" : "soft"} sm" data-act="relock">${I.lock} ${planSrc === "demo" ? "Entrer mon code" : "Recharger mon programme"}</button><div style="height:8px"></div>` : ""}
   ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}</div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
   <button class="cta soft sm" data-act="closeSheet">Fermer</button>`);
@@ -1290,7 +1300,7 @@ Remplir l'app à sa place (le plus important)
 - Écart prévu par son plan (burger, tacos…) : cheat: true ; l'app le compte dans sa limite par semaine. Au-delà de la limite, dis-le franchement.
 - Autres repas : un élément par aliment, quantité dans le nom (« Avoine · 60 g »). Valeurs réalistes ; viande, riz et patate douce en poids cru sauf s'il dit « cuit ». S'il a mangé un repas du plan, mets son plan_meal_id. ecart = hors plan (sucré, alcool, fast-food, boisson énergisante).
 - Séance de muscu : log_workout avec les noms d'exercices du programme et seulement les séries faites. Charge inconnue : reprends celle de sa dernière séance (get_exercise) et dis-le.
-- Marche, pas, cardio hors séance : log_activity. Le tapis de fin de séance : finishers de log_workout.
+- Marche, pas, cardio hors séance : log_activity${garOn() ? ", seulement si sa montre ne l'a pas déjà enregistré" : ""}. Le tapis de fin de séance : finishers de log_workout.
 - Pas de doublon : regarde « Déjà noté » dans <etat> (un repas du plan marqué « noté » l'est déjà), ou get_day pour un autre jour. Pour corriger : update_meal, delete_entry, ou log_workout qui remplace les exercices du même nom.
 - S'il manque une info qui change beaucoup le résultat (quantité d'un plat calorique, charge d'un exercice), note ce qui est sûr puis pose UNE question courte. Quand il répond, complète sans renoter le reste.
 - Après avoir noté : une ligne qui résume, puis ton conseil ou ta question. L'app affiche aussi la liste exacte de ce que tu as noté, avec un bouton pour annuler.
@@ -1299,7 +1309,13 @@ Juger sa progression
 - « Où il en est » dans <etat> vient des calculs de l'app (les mêmes que l'onglet Suivi) : moyenne de poids, rythme, maintenance mesurée, objectifs datés de son plan. Appuie-toi dessus, chiffres à l'appui.
 - Tu ne changes jamais ses calories ni son programme toi-même : c'est la règle de son plan qui décide, et seulement sur des moyennes de semaine. Une pesée isolée ne veut rien dire.
 
-Mémoire
+${garOn() ? `Sa montre Garmin
+- L'app lit sa montre toute seule : pas, sommeil, VFC, FC au repos, Body Battery, stress, dépense, activités enregistrées, pesées de sa balance Garmin. Tu les vois dans les lignes « Montre » de <etat> et de get_day. C'est déjà dans l'app : ne les renote jamais avec log_activity ou log_body.
+- Sers-t'en pour juger sa récup et ajuster tes conseils du jour : sommeil court, VFC basse ou FC au repos au-dessus de sa normale = séance faite en gardant sa réserve, pas de record forcé, coucher plus tôt. Tu ne changes pas son programme pour autant.
+- La dépense en calories de la montre est indicative : la maintenance mesurée par l'app (poids et repas) fait foi. Ne propose jamais de manger plus parce que la montre affiche une grosse dépense.
+- « synchronisée jusqu'à HH:MM » dit jusqu'à quand la montre a envoyé ses données. Si c'est vieux et que ça compte pour ta réponse, dis-lui d'ouvrir l'app Garmin Connect.
+
+` : ""}Mémoire
 - remember : un fait durable sur lui qui servira plus tard (préférences, contraintes, horaires habituels, matériel, douleur signalée, objectif perso). Pas ce que l'app enregistre déjà (repas, séances, pesées). forget : s'il dit que ce n'est plus vrai.
 
 Son plan
@@ -1323,6 +1339,7 @@ function dayLine(k, full) {
     L.push(`Séance : ${d.workout.name}${d.workout.start && d.workout.end ? ` de ${hmOfTs(d.workout.start)} à ${hmOfTs(d.workout.end)}` : ""} — ${full ? Object.entries(by).map(([n, a]) => `${n} ${a.join(", ")}`).join(" ; ") : `${d.sets.length} séries`}${Object.keys(d.workout.fin || {}).filter(f => d.workout.fin[f]).length ? `, fin : ${Object.keys(d.workout.fin).filter(f => d.workout.fin[f]).join(", ")}` : ""}.`); }
   else L.push(S.active?.k === k ? "Séance : en cours de saisie dans l'app." : "Séance : aucune notée.");
   if (d.acts?.length) L.push(`Activités : ${d.acts.map(a => `[${a.id}] ${actTxt(a)}`).join(" ; ")}.`);
+  const gl = garLine(k); if (gl) L.push(gl);
   L.push(`Habitudes : ${habitsFor(k).map(h => `${h.id} ${habitDone(h, k) ? "oui" : "non"}`).join(", ")}.${w ? ` Poids ${fmt(w.kg)} kg.` : ""}${wa ? ` Taille ${fmt(wa.cm)} cm.` : ""}`);
   return L.join("\n");
 }
@@ -1340,6 +1357,7 @@ function coachProgress() {
   const stal = [...new Set(progDays().flatMap(p => p.exercises.map(e => e.name)))].filter(stalled); if (stal.length) L.push(`Stagnation sur 4 séances : ${stal.join(", ")}.`);
   if (PLAN.nutrition.cheat) L.push(`Écarts cette semaine : ${weekCheats(t)}/${PLAN.nutrition.cheat.perWeek}.`);
   const st = streak(); L.push(`Série : ${plural(st.n, "jour validé")} d'affilée (record ${st.best}). Score du jour : ${dayScore(t).total}/100.`);
+  const gp = garProgress(); if (gp) L.push(gp);
   return L.join("\n");
 }
 function coachState(first, me) {
@@ -1353,7 +1371,7 @@ Ce que tu sais de lui : ${CH.seg?.mh === hashStr(JSON.stringify(MEM)) ? "inchang
 Le reste (hier, jours d'avant, progression) : vu plus haut dans la conversation, ou get_day.
 </etat>`;
   const week = Array.from({ length: 6 }, (_, i) => addDays(t, -2 - i)).map(k => { const d = peek(k), m = macros(d.meals), w = S.weights.find(x => x.d === k);
-    return `${k} : ${d.meals.length ? `${int(m.kcal)} kcal, ${int(m.protein)} g P` : "repas non notés"}${d.workout ? `, séance ${d.workout.name}` : ""}${d.acts?.length ? `, ${d.acts.map(actTxt).join(" + ")}` : ""}${w ? `, ${fmt(w.kg)} kg` : ""}`; }).join("\n");
+    return `${k} : ${d.meals.length ? `${int(m.kcal)} kcal, ${int(m.protein)} g P` : "repas non notés"}${d.workout ? `, séance ${d.workout.name}` : ""}${d.acts?.length ? `, ${d.acts.map(actTxt).join(" + ")}` : ""}${w ? `, ${fmt(w.kg)} kg` : ""}${garWeekTxt(k)}`; }).join("\n");
   const prev = first ? CH.view.filter(m => m !== me && m.text && !m.pending && m.r).slice(-12) : [];
   return `<etat>
 Maintenant : ${longDate(t)} (${t}), ${nowHM()}.${h < DAY_START ? ` Il est après minuit : pour l'app c'est encore le ${t}.` : ""}${shown}
@@ -1389,7 +1407,7 @@ function coachTools() {
       input_schema: { type: "object", properties: { day: D, session_id: { type: "string", description: "Identifiant de la séance du programme (entre crochets dans le plan)" }, start: T, end: T,
         exercises: { type: "array", items: { type: "object", properties: { name: { type: "string" }, sets: { type: "array", items: { type: "object", properties: { reps: { type: "integer", description: "répétitions, ou secondes pour un exercice en secondes" }, kg: N("charge en kg, 0 au poids du corps") }, required: ["reps", "kg"] } } }, required: ["name", "sets"] } },
         finishers: { type: "array", items: { type: "string" }, description: "Fins de séance faites (identifiants)" }, replace: { type: "boolean" } }, required: ["day", "session_id", "exercises"] } },
-    { name: "log_activity", description: "Note une activité hors musculation : marche, pas de la journée, course, vélo, natation, sport.",
+    { name: "log_activity", description: `Note une activité hors musculation : marche, pas de la journée, course, vélo, natation, sport.${garOn() ? " Jamais ce que sa montre a déjà enregistré (lignes « Montre »)." : ""}`,
       input_schema: { type: "object", properties: { day: D, time: T, kind: { type: "string", enum: Object.keys(KINDS) }, label: { type: "string", description: "Court, ex. « Marche jusqu'au bureau »" }, minutes: N("durée"), steps: N("nombre de pas"), km: N("distance"), kcal: N("dépense estimée, si connue") }, required: ["day", "kind"] } },
     { name: "set_habits", description: "Coche ou décoche des habitudes d'un jour (identifiants du plan ; poids et tour de taille passent par log_body).",
       input_schema: { type: "object", properties: { day: D, habits: { type: "object", description: "identifiant → true ou false", additionalProperties: { type: "boolean" } } }, required: ["day", "habits"] } },
@@ -1645,6 +1663,8 @@ async function coachSend(text, retryId, data) {
   const co = { id: uid(), r: "co", text: "", t: Date.now(), pending: true };
   CH.view.push(co); chatBusy = true; chatLive = ""; chatStep = ""; chatStick = true; chatSave();
   if (tab !== "coach") go("coach"); else { render(); chatScroll(true); }
+  // Montre lue il y a plus de 10 min : on la relit d'abord (6 s maximum), pour que le coach parte des chiffres du moment.
+  if (garOn() && Date.now() - (S.gar?.at || 0) > 10 * 60000 && Date.now() >= garNext) { chatStep = "Je regarde ta montre…"; chatPaint(co.id); await Promise.race([garSync(), new Promise(r => setTimeout(r, 6000))]); chatStep = ""; }
   const R = { acts: [], ops: [] }, undSent = (CH.undone || []).length; let segBefore = CH.seg, healed = false;
   let res = null, err = null;
   for (let a = 0; a < 5 && !res; a++) {
@@ -1725,9 +1745,317 @@ function micToggle() {
   } catch (e) { off("Dictée indisponible ici : touche le micro du clavier iPhone."); }
 }
 
+/* ================= Garmin : ta montre remplit l'app toute seule ================= */
+// API personnelle Garmin : officielle, gratuite, en lecture seule. Garmin refuse les appels venant d'un navigateur : un relais privé
+// (fonction Supabase « coach-garmin », code dans relay/) fait l'aller-retour. La clé reste sur ce téléphone, hors sauvegarde ;
+// le relais ne garde rien. Ce qui est reçu va dans S.gar (sauvegardé avec le reste) : d = jours, a = activités, w = pesées importées.
+const GAR_URL = "https://otyavxlxfswmchnmtyno.supabase.co/functions/v1/coach-garmin", GARK = "coach.garmin";
+const GAR_PAGE = "https://connect.garmin.com/app/settings/personalApiToken";
+const garCfg = () => { const c = jget(GARK, null); return isObj(c) && typeof c.key === "string" && c.key ? c : null; };
+const garOn = () => Host.kind !== "claude" && !!garCfg();
+const G0 = () => { if (!isObj(S.gar)) S.gar = {}; const g = S.gar; for (const f of ["d", "a"]) if (!isObj(g[f])) g[f] = {}; if (!Array.isArray(g.w)) g.w = []; return g; };
+const gDay = k => garOn() ? S.gar?.d?.[k] || null : null;
+const gActs = k => garOn() && isObj(S.gar?.a) ? Object.values(S.gar.a).filter(a => a.k === k).sort((a, b) => tOrd(a.t) - tOrd(b.t)) : [];
+const gN = v => { if (v == null || v === "" || typeof v === "boolean") return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+const gP = v => { const n = gN(v); return n != null && n > 0 ? n : null; };
+const gI = v => { const n = gP(v); return n == null ? null : Math.round(n); };
+const gClean = o => { for (const f in o) if (o[f] == null || o[f] === "") delete o[f]; return o; };
+// Horodatage GMT : nombre en ms, ou texte ISO (sans fuseau = UTC). Converti à l'heure du téléphone.
+function gTs(v) {
+  if (typeof v === "number") return v > 0 ? v : NaN;
+  const m = typeof v === "string" && v.trim().match(/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?(?:\.\d+)?\s*(Z|[+-]\d\d:?\d\d)?$/i); if (!m) return NaN;
+  let t = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+  if (m[7] && !/z/i.test(m[7])) { const z = m[7].replace(":", ""); t -= (z[0] === "-" ? -1 : 1) * (+z.slice(1, 3) * 60 + +z.slice(3, 5)) * 60000; }
+  return t;
+}
+// Horodatage « local » de Garmin : l'heure locale écrite comme si c'était de l'UTC.
+const gLocHM = v => { if (typeof v === "number" && v > 0) { const d = new Date(v); return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); } const m = typeof v === "string" && v.trim().match(/^\d{4}-\d\d-\d\d[T ](\d\d):(\d\d)/); return m ? m[1] + ":" + m[2] : null; };
+const gHM = (gmt, loc) => { const t = gTs(gmt); return t > 0 ? hmOfTs(t) : gLocHM(loc); };
+const hDur = s => { const m = Math.round(s / 60); return `${Math.floor(m / 60)} h ${pad(m % 60)}`; };
+const GTY = { running: "Course", trail_running: "Trail", treadmill_running: "Course sur tapis", track_running: "Course sur piste", walking: "Marche", casual_walking: "Marche", speed_walking: "Marche rapide", hiking: "Randonnée",
+  cycling: "Vélo", road_biking: "Vélo de route", mountain_biking: "VTT", gravel_cycling: "Gravel", indoor_cycling: "Vélo d'intérieur", e_bike_fitness: "Vélo électrique", lap_swimming: "Natation", open_water_swimming: "Natation en eau libre",
+  strength_training: "Musculation", indoor_cardio: "Cardio", hiit: "HIIT", yoga: "Yoga", pilates: "Pilates", elliptical: "Elliptique", stair_climbing: "Escaliers", indoor_rowing: "Rameur", rowing: "Aviron",
+  tennis: "Tennis", padel: "Padel", soccer: "Foot", basketball: "Basket", boxing: "Boxe", mixed_martial_arts: "Sports de combat", breathwork: "Respiration", fitness_equipment: "Fitness", other: "Activité" };
+const gTy = a => GTY[a.ty] || (a.ty ? cap(a.ty.replace(/_/g, " ")) : "Activité");
+const HRV_FR = { BALANCED: "équilibrée", UNBALANCED: "déséquilibrée", LOW: "basse", POOR: "faible" };
+const STRESS_FR = { calm: "calme", balanced: "équilibré", stressful: "stressé", very_stressful: "très stressé" };
+const GMISS = { days: "pas et journée", sleep: "sommeil", hrv: "VFC", acts: "activités", weight: "pesées" };
+
+/* ---------- Ce que Garmin envoie (schéma officiel) → ce que l'app garde ---------- */
+function garDayRec(x) {
+  const mv = x.movement || {}, ca = x.calories || {}, hr = x.heartRate || {}, im = x.intensityMinutes || {}, st = x.stress || {}, bb = x.bodyBattery || {};
+  const mo = gN(im.moderate), vi = gN(im.vigorous), sa = gN(st.avgLevel), bv = v => { const n = gN(v); return n != null && n >= 0 && n <= 100 ? Math.round(n) : null; };
+  return gClean({ st: gN(mv.steps?.value) != null && mv.steps.value >= 0 ? Math.round(mv.steps.value) : null, sg: gI(mv.steps?.goal), dm: gI(mv.steps?.distanceInMeters), fl: gN(mv.floorsAscended?.value) != null ? Math.max(0, Math.round(mv.floorsAscended.value)) : null,
+    kt: gI(ca.burnedTotal), ka: gN(ca.burnedActive) != null && ca.burnedActive >= 0 ? Math.round(ca.burnedActive) : null, kr: gI(ca.burnedResting), rhr: gI(hr.restingValue), hmx: gI(hr.maxValue),
+    im: mo == null && vi == null ? null : Math.max(0, Math.round((mo || 0) + 2 * (vi || 0))), ig: gI(im.goal), // Garmin compte double une minute intense
+    sa: sa != null && sa >= 0 ? Math.round(sa) : null, sq: typeof st.qualifier === "string" ? st.qualifier.toLowerCase().replace(/_awake$/, "") : null,
+    bmin: bv(bb.minValue), bmax: bv(bb.maxValue), bnow: bv(bb.latestValue ?? bb.endOfDayValue), bch: bv(bb.chargedValue), bdr: bv(bb.drainedValue),
+    lt: gLocHM(x.wellnessChronology?.endTimestampLocal) });
+}
+function garSleepRec(x) {
+  const s = gN(x.sleepTimeSeconds); if (!s || s < 600) return null;
+  const sc = isObj(x.sleepScores?.overall) ? x.sleepScores.overall : {};
+  return gClean({ s: Math.round(s), d: gI(x.deepSleepSeconds), l: gI(x.lightSleepSeconds), r: gI(x.remSleepSeconds), a: gI(x.awakeSleepSeconds), n: gI(x.napTimeSeconds),
+    sc: gI(sc.value), q: typeof sc.qualifierKey === "string" ? sc.qualifierKey : null,
+    b: gHM(x.sleepStartTimestampGMT, x.sleepStartTimestampLocal), w: gHM(x.sleepEndTimestampGMT, x.sleepEndTimestampLocal), hr: gI(x.avgHeartRate), ac: gN(x.awakeCount), ss: gI(x.avgSleepStress) });
+}
+function garHrvRec(x) {
+  const n = gI(x.lastNightAvg), s = typeof x.status === "string" ? x.status.toUpperCase() : null; if (n == null && !HRV_FR[s]) return null;
+  return gClean({ n, w: gI(x.weeklyAvg), s, lo: gI(x.baseline?.balancedLow), hi: gI(x.baseline?.balancedUpper) });
+}
+function garActRec(a) {
+  if (!isObj(a) || a.activityId == null) return null;
+  const m = String(a.startTimeLocal || "").match(/^(\d{4}-\d\d-\d\d)[T ](\d\d):(\d\d)/); if (!m) return null;
+  const cd = m[1], dur = gP(a.duration), dist = gP(a.distance);
+  return gClean({ id: String(a.activityId), k: +m[2] < DAY_START ? addDays(cd, -1) : cd, cd, t: m[2] + ":" + m[3], ty: String(a.activityType?.typeKey || "").slice(0, 40), n: String(a.activityName || "").trim().slice(0, 60),
+    min: dur ? Math.max(1, Math.round(dur / 60)) : null, km: dist && dist >= 50 ? Math.round(dist / 10) / 100 : null, kcal: gI(a.calories), hr: gI(a.averageHR), hmx: gI(a.maxHR), st: gI(a.steps),
+    te: gP(a.aerobicTrainingEffect) ? Math.round(a.aerobicTrainingEffect * 10) / 10 : null, ld: gI(a.activityTrainingLoad), sets: gI(a.activeSets ?? a.totalSets), reps: gI(a.totalReps), bb: gN(a.differenceBodyBattery) });
+}
+function garMerge(j, from, to) {
+  const g = G0(), arr = v => Array.isArray(v) ? v : [], ok = k => typeof k === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k) && k <= to, at = Date.now();
+  let nw = 0;
+  for (const x of arr(j.days?.data ?? j.days)) if (ok(x?.calendarDate)) { const k = x.calendarDate, o = g.d[k] || {}; g.d[k] = { ...garDayRec(x), ...(o.sl ? { sl: o.sl } : {}), ...(o.hv ? { hv: o.hv } : {}), u: at }; }
+  for (const x of arr(j.sleep)) if (ok(x?.calendarDate)) { const s = garSleepRec(x); if (s) (g.d[x.calendarDate] ||= { u: at }).sl = s; }
+  for (const x of arr(j.hrv?.hrvSummaries)) if (ok(x?.calendarDate)) { const h = garHrvRec(x); if (h) (g.d[x.calendarDate] ||= { u: at }).hv = h; }
+  if (Array.isArray(j.acts)) {
+    const seen = new Set();
+    for (const a of j.acts) { const r = garActRec(a); if (r) { g.a[r.id] = r; seen.add(r.id); } }
+    // Activité supprimée dans Garmin : retirée ici aussi (jours du milieu de la plage seulement, et liste complète).
+    if (j.acts.length < 50) for (const id in g.a) { const a = g.a[id]; if (a.cd > from && a.cd < to && !seen.has(id)) delete g.a[id]; }
+  }
+  // Pesées de sa balance Garmin : la première de la journée (celle du matin), jamais par-dessus une pesée notée à la main,
+  // jamais réimportée si tu l'as effacée ou corrigée.
+  for (const s of arr(j.weight?.dailyWeightSummaries)) {
+    const k = s?.summaryDate; if (!ok(k) || k > today() || k < startKey() || g.w.includes(k) || S.weights.some(w => w.d === k)) continue;
+    const ms = arr(s.allWeightMetrics).filter(isObj), list = ms.length ? ms : isObj(s.latestWeight) ? [s.latestWeight] : [];
+    const tOf = x => { const t = gTs(x.timestampGMT ?? x.date); return Number.isFinite(t) ? t : Infinity; };
+    const first = list.filter(x => gP(x.weight)).sort((a, b) => tOf(a) - tOf(b))[0];
+    let kg = gP(first?.weight); if (!kg) continue; if (kg > 1000) kg /= 1000; kg = Math.round(kg * 10) / 10; // en grammes chez certains comptes
+    if (kg < 30 || kg > 300) continue;
+    S.weights.push({ d: k, kg, src: "garmin" }); g.w.push(k); nw++;
+  }
+  const lim = addDays(to, -400);
+  for (const k in g.d) if (k < lim) delete g.d[k];
+  for (const id in g.a) if (!(g.a[id].cd >= lim)) delete g.a[id];
+  g.w = g.w.filter(k => k >= lim);
+  return nw;
+}
+
+/* ---------- Synchro : à l'ouverture, au retour, toutes les 5 min, avant de parler au coach ---------- */
+let garP = null, garNext = 0;
+function garSync(force) {
+  if (garP) return garP;
+  const c = garCfg();
+  if (!c || Host.kind === "claude" || (!force && Date.now() < garNext)) return Promise.resolve(null);
+  garP = (async () => {
+    try {
+      const to = keyOf(new Date()), last = S.gar?.to, min = addDays(to, -27); // jours de Garmin = jours du calendrier
+      let from = last && last <= to ? addDays(last, -2) : min; if (from < min) from = min;
+      const tokOk = !!c.token && (+c.exp || 0) - Date.now() > 3600e3;
+      const call = async withKey => {
+        const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 30000);
+        try {
+          const r = await fetch(GAR_URL, { method: "POST", cache: "no-store", signal: ctl.signal, headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...(withKey ? { key: c.key } : {}), ...(c.token ? { token: c.token } : {}), from, to }) });
+          let j = null; try { j = await r.json(); } catch (e) {}
+          return { st: r.status, j: isObj(j) ? j : {} };
+        } finally { clearTimeout(tm); }
+      };
+      let r;
+      try { r = await call(!tokOk); if (r.st === 401 && tokOk) r = await call(true); } catch (e) { r = { st: 0, j: {} }; }
+      if (garCfg()?.key !== c.key) return { gone: true }; // clé retirée ou changée pendant ce temps : ce résultat ne compte plus
+      const g = G0();
+      if (r.st === 200 && r.j.ok) {
+        jset(GARK, { key: c.key, token: typeof r.j.token === "string" ? r.j.token : "", exp: +r.j.exp || 0 });
+        const nw = garMerge(r.j, from, to);
+        Object.assign(g, { at: Date.now(), to, err: "", miss: Object.keys(isObj(r.j.errs) ? r.j.errs : {}).filter(x => GMISS[x]) });
+        garNext = Date.now() + 3 * 60000; save();
+        return { ok: true, nw };
+      }
+      const err = r.st === 401 ? "key" : r.st === 429 ? "rate" : r.st === 0 ? "net" : "garmin";
+      g.err = err; g.errAt = Date.now(); garNext = Date.now() + { key: 60, rate: 15, net: 2, garmin: 5 }[err] * 60000; save();
+      return { ok: false, err };
+    } catch (e) { return { ok: false, err: "garmin" }; }
+  })().then(res => { garP = null; garAfter(res); return res; });
+  return garP;
+}
+function garAfter(res) {
+  if (!res || res.gone) { garPaint(); return; }
+  const ae = document.activeElement, typing = ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+  // Nouvelle pesée : tout l'écran change (habitude, score, courbe). Sinon seules les cartes de la montre sont redessinées.
+  if (res.nw && !typing && !chatBusy && tab !== "coach" && !document.getElementById("sheet").classList.contains("show")) render(); else garPaint();
+}
+function garPaint() {
+  memo = null;
+  const ae = document.activeElement;
+  for (const [id, f] of [["garToday", () => garTodayCard(cur())], ["garTrack", garTrackCard], ["garCard", garSetCard]]) {
+    const el = document.getElementById(id); if (!el || (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && el.contains(ae))) continue;
+    const tp = document.createElement("template"); tp.innerHTML = f().trim(); const n = tp.content.firstElementChild; if (n) el.replaceWith(n);
+  }
+}
+function garErrTxt(e) {
+  return { key: "Garmin refuse ta clé : elle a expiré ou a été supprimée. Crée-en une nouvelle et colle-la dans Réglages.", rate: "Garmin limite les lectures pour l'instant. Nouvel essai tout seul dans 15 minutes.",
+    net: "Pas de réseau, ou le relais ne répond pas. Nouvel essai tout seul.", garmin: "Garmin ne répond pas pour l'instant. Nouvel essai tout seul dans quelques minutes." }[e] || "Lecture de la montre impossible pour l'instant.";
+}
+const agoTxt = ts => { const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? "à l'instant" : m < 60 ? `il y a ${m} min` : m < 24 * 60 ? `il y a ${plural(Math.round(m / 60), "heure")}` : `le ${shortDate(keyOf(new Date(ts)))} à ${hmTxt(hmOfTs(ts))}`; };
+
+/* ---------- Lecture : normales, moyennes, récupération ---------- */
+const gVal = (r, f) => !r ? null : f === "sl" ? r.sl?.s ?? null : f === "hv" ? r.hv?.n ?? null : r[f] ?? null;
+function garStat(from, to, f) { let s = 0, n = 0; if (isObj(S.gar?.d)) for (let k = from; k <= to; k = addDays(k, 1)) { const v = gVal(S.gar.d[k], f); if (v > 0) { s += v; n++; } } return { v: n ? s / n : null, n }; }
+// Ta normale : médiane des 28 jours d'avant (7 valeurs au moins).
+function garBase(k, f) { return M("gb" + f + k, () => { const v = []; for (let i = 1; i <= 28; i++) { const x = gVal(S.gar?.d?.[addDays(k, -i)], f); if (x > 0) v.push(x); } if (v.length < 7) return null; v.sort((a, b) => a - b); const m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; }); }
+// Récup du jour : sommeil, VFC, FC au repos par rapport à ta normale, Body Battery au réveil. Deux signaux au moins pour juger.
+function garRecovery(k) { return M("grec" + k, () => {
+  const r = gDay(k); if (!r) return null;
+  let pts = 0, n = 0; const why = [], sig = (lvl, t) => { n++; pts += lvl; if (lvl) why.push(t); };
+  if (r.sl?.s) sig(r.sl.s < 6 * 3600 ? 2 : r.sl.s < 7 * 3600 ? 1 : 0, `sommeil ${hDur(r.sl.s)}`);
+  if (HRV_FR[r.hv?.s]) sig(/LOW|POOR/.test(r.hv.s) ? 2 : r.hv.s === "UNBALANCED" ? 1 : 0, `VFC ${HRV_FR[r.hv.s]}`);
+  const b = garBase(k, "rhr"); if (r.rhr && b) sig(r.rhr >= b + 5 ? 2 : r.rhr >= b + 3 ? 1 : 0, `FC au repos ${r.rhr} au lieu de ${Math.round(b)}`);
+  // Le maximum du jour n'est le niveau du réveil qu'une fois la montre synchronisée après le lever.
+  if (r.bmax != null && (k < today() || (r.sl?.w && r.lt && hm(r.lt) >= hm(r.sl.w)))) sig(r.bmax < 40 ? 2 : r.bmax < 60 ? 1 : 0, `Body Battery ${r.bmax} au réveil`);
+  if (n < 2) return null;
+  return { lvl: pts >= 3 ? 0 : pts >= 1 ? 1 : 2, why, n };
+}); }
+const RECT = ["Récup faible", "Récup moyenne", "Bien récupéré"];
+function garAdvice(rc, k) {
+  if (k !== today()) return "";
+  const s = sessionFor(k), todo = s.pd && !s.done && !s.rest;
+  return [todo ? "Fais ta séance, mais choisis « Vidé » au départ : tu gardes ta réserve. Ce soir, couche-toi tôt." : "Priorité au sommeil ce soir : couche-toi tôt.",
+    todo ? "Séance normale, sans forcer de record si ça tire." : "Garde ton heure de coucher ce soir.",
+    todo ? "Feu vert : séance normale, vise le haut de tes fourchettes." : "Feu vert."][rc.lvl];
+}
+// Régularité du coucher sur les dernières nuits (heure moyenne, écart moyen).
+function garBed(to, n = 7) {
+  const v = []; for (let i = 0; i < n; i++) { const b = S.gar?.d?.[addDays(to, -i)]?.sl?.b; if (b) { let m = hm(b); if (m < 12 * 60) m += 1440; v.push(m); } }
+  if (v.length < 3) return null;
+  const avg = sum(v, x => x) / v.length, a = Math.round(avg) % 1440;
+  return { avg: pad(Math.floor(a / 60)) + ":" + pad(a % 60), dev: Math.round(sum(v, x => Math.abs(x - avg)) / v.length), n: v.length };
+}
+function garWeekIM(k) { let im = 0, ig = null; for (let d = monday(k); d <= k; d = addDays(d, 1)) { const x = S.gar?.d?.[d]; if (x?.im) im += x.im; if (x?.ig) ig = x.ig; } return { im, ig: ig || 150 }; }
+function garPeriod(from, end) {
+  if (!garOn()) return null;
+  const t = today(), yEnd = end >= t ? addDays(t, -1) : end; // le jour en cours n'est pas fini : pas et dépense comptés à partir d'hier
+  const st = garStat(from, yEnd, "st"), sl = garStat(from, end, "sl"), rhr = garStat(from, end, "rhr"), hv = garStat(from, end, "hv"), ka = garStat(from, yEnd, "ka");
+  let nAct = 0, im = 0; for (const a of Object.values(S.gar?.a || {})) if (a.k >= from && a.k <= end && a.ty !== "strength_training") nAct++;
+  for (let k = from; k <= end; k = addDays(k, 1)) im += S.gar?.d?.[k]?.im || 0;
+  if (!st.n && !sl.n && !rhr.n && !nAct) return null;
+  return { st, sl, rhr, hv, ka, nAct, im };
+}
+
+/* ---------- Cartes ---------- */
+const garBtn = () => `<button class="round sm" data-act="garSync" aria-label="Mettre à jour depuis la montre">${garP ? '<span class="spin"></span>' : I.sync}</button>`;
+function garActsHTML(acts) {
+  return acts.length ? `<div class="list" style="margin:12px 0 0">${acts.map(a => `<div class="item"><span class="grow"><span class="b">${esc(a.n || gTy(a))}</span><span class="sm mut" style="display:block">${esc([hmTxt(a.t), a.n && a.n !== gTy(a) ? gTy(a) : "", a.min ? a.min + " min" : "", a.km ? fmt(a.km, 2) + " km" : "", a.kcal ? int(a.kcal) + " kcal" : "", a.hr ? "FC moy. " + a.hr : "", a.sets ? plural(a.sets, "série") : "", a.te ? "effet " + fmt(a.te) : ""].filter(Boolean).join(" · "))}</span></span><span class="xs mut">montre</span></div>`).join("")}</div>` : "";
+}
+function garTodayCard(k) {
+  const none = `<div id="garToday"></div>`;
+  if (Host.kind === "claude" || locked) return none;
+  if (!garCfg()) return S.ui.garHide || k !== today() ? none : `<div class="card tight" id="garToday"><div class="row" style="gap:12px"><span class="gico">${I.watch}</span><div class="grow"><div class="b">Branche ta montre Garmin</div><div class="xs mut" style="margin-top:2px">Pas, sommeil, récup, activités et pesées arrivent tout seuls. 2 minutes à régler.</div></div></div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="cta acc sm" data-act="garSetup">Brancher</button><button class="cta soft sm" data-act="garLater">Plus tard</button></div></div>`;
+  const g = S.gar || {}, r = gDay(k), acts = gActs(k), p = k !== today();
+  const err = g.err && !p && (g.err === "key" || !g.at || Date.now() - g.at > 6 * 3600e3) ? note("warn", garErrTxt(g.err)) : "";
+  const head = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><div class="lbl">${p ? "Ta montre ce jour-là" : `Ta montre${r?.lt ? ` · à ${hmTxt(r.lt)}` : ""}`}</div>${p ? "" : garBtn()}</div>`;
+  if (!r && !acts.length) return `<div class="card" id="garToday">${head}<div class="sm mut">${!g.at && !g.err ? "Première lecture de ta montre…" : p ? "Rien reçu de la montre ce jour-là." : "Rien reçu pour aujourd'hui. Ouvre l'app Garmin Connect : ta montre se synchronise, puis reviens ici."}</div>${err ? `<div style="height:10px"></div>${err}` : ""}</div>`;
+  const rb = garBase(k, "rhr"), sl = r?.sl, hv = r?.hv, rc = garRecovery(k), wi = garWeekIM(k);
+  const sub = [r?.sg ? `objectif ${int(r.sg)}` : "", r?.dm ? fmt(r.dm / 1000) + " km" : "", r?.fl ? plural(r.fl, "étage") : ""].filter(Boolean).join(" · ");
+  const cells = [
+    [sl?.s ? hDur(sl.s) : "—", sl?.sc ? `sommeil · score ${sl.sc}` : "sommeil"],
+    [!p && r?.bnow != null ? r.bnow : r?.bmax ?? "—", !p && r?.bnow != null ? `Body Battery${r.bmax != null ? ` · max ${r.bmax}` : ""}` : "Body Battery max"],
+    [r?.rhr ? `${r.rhr}<small> bpm</small>` : "—", r?.rhr && rb ? `FC repos · normale ${Math.round(rb)}` : "FC au repos"],
+    [hv?.n ? `${hv.n}<small> ms</small>` : "—", HRV_FR[hv?.s] ? `VFC · ${HRV_FR[hv.s]}` : "VFC de la nuit"],
+    [r?.sa != null ? r.sa : "—", STRESS_FR[r?.sq] ? `stress · ${STRESS_FR[r.sq]}` : "stress moyen"],
+    [r?.kt ? int(r.kt) : "—", r?.ka != null ? `kcal brûlées · ${int(r.ka)} actives` : "kcal brûlées"]];
+  return `<div class="card" id="garToday">${head}
+    <div class="num" style="font-size:44px;line-height:1">${r?.st != null ? int(r.st) : "—"}<span class="sm mut b"> pas</span></div>
+    ${sub ? `<div class="xs mut" style="margin-top:4px">${sub}</div>` : ""}
+    ${r?.st != null && r?.sg ? `<div style="margin-top:10px">${bar(r.st / r.sg, r.st >= r.sg ? "var(--ok)" : GRAD)}</div>` : ""}
+    <div class="xs mut" style="margin-top:8px">Minutes intensives cette semaine : <b style="color:var(--ink)">${wi.im}</b> / ${wi.ig}</div>
+    <div class="kgrid" style="margin-top:12px">${cells.map(([v, l]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div></div>`).join("")}</div>
+    ${rc ? `<div style="height:12px"></div>${note(rc.lvl === 2 ? "ok" : rc.lvl === 1 ? "info" : "warn", `<span><b>${RECT[rc.lvl]}</b>${rc.why.length ? ` · ${esc(rc.why.join(", "))}` : ""}${garAdvice(rc, k) ? `<br><span class="sm">${garAdvice(rc, k)}</span>` : ""}</span>`, I.watch)}` : ""}
+    ${err ? `<div style="height:10px"></div>${err}` : ""}${garActsHTML(acts)}</div>`;
+}
+function garTrackCard() {
+  if (!garOn() || !Object.keys(S.gar?.d || {}).length) return `<div id="garTrack"></div>`;
+  const t = today(), y = addDays(t, -1), d = S.gar.d, days = Array.from({ length: 14 }, (_, i) => addDays(t, i - 13)), lab = days.map(k => String(dOf(k).getDate()));
+  const st = garStat(addDays(y, -6), y, "st"), st0 = garStat(addDays(y, -13), addDays(y, -7), "st"), sl = garStat(addDays(t, -6), t, "sl"), sl0 = garStat(addDays(t, -13), addDays(t, -7), "sl");
+  const rh = garStat(addDays(t, -6), t, "rhr"), rh0 = garStat(addDays(t, -13), addDays(t, -7), "rhr"), hv = garStat(addDays(t, -6), t, "hv"), hv0 = garStat(addDays(t, -13), addDays(t, -7), "hv");
+  const ka = garStat(addDays(y, -6), y, "ka"), wi = garWeekIM(t), bed = garBed(t);
+  const dl = (a, b, f, up) => a.v != null && b.v != null && Math.abs(a.v - b.v) >= (f === "sl" ? 300 : f === "st" ? 100 : 1) ? `<div class="xs" style="color:${(a.v > b.v) === up ? "var(--ok)" : "var(--warn)"}">${a.v > b.v ? "+" : "−"}${f === "sl" ? Math.round(Math.abs(a.v - b.v) / 60) + " min" : int(Math.abs(a.v - b.v))}</div>` : "";
+  const cells = [[st.v != null ? int(st.v) : "—", "pas / jour", dl(st, st0, "st", true)], [sl.v != null ? hDur(sl.v) : "—", "sommeil / nuit", dl(sl, sl0, "sl", true)], [rh.v != null ? `${Math.round(rh.v)}<small> bpm</small>` : "—", "FC au repos", dl(rh, rh0, "rhr", false)],
+    [hv.v != null ? `${Math.round(hv.v)}<small> ms</small>` : "—", "VFC", dl(hv, hv0, "hv", true)], [ka.v != null ? int(ka.v) : "—", "kcal actives / jour", ""], [`${wi.im}<small>/${wi.ig}</small>`, "min intensives, semaine", ""]];
+  const coucher = PLAN.habits.some(h => /coucher/i.test(h.label));
+  return `<div class="card" id="garTrack"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div class="b">Montre · 7 derniers jours</div><span class="xs mut">écart vs 7 jours d'avant</span></div>
+    <div class="kgrid" style="border-top:0;padding-top:0">${cells.map(([v, l, x]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div>${x}</div>`).join("")}</div>
+    <div class="lbl" style="margin:16px 0 6px">Pas · 14 jours</div>${bars(days.map(k => d[k]?.st || 0), lab, "#2FD08A")}
+    <div class="lbl" style="margin:14px 0 6px">Sommeil · 14 nuits</div>${bars(days.map(k => d[k]?.sl?.s ? round2(d[k].sl.s / 3600) : 0), lab, "#7DA2FF")}
+    ${bed ? `<p class="xs mut" style="margin-top:8px">Coucher moyen ${hmTxt(bed.avg)}, écart moyen ${bed.dev} min sur ${bed.n} nuits. ${bed.dev <= 30 ? "Régulier : continue." : coucher ? "Ton plan veut un coucher fixe : vise moins de 30 min d'écart." : "Un coucher plus régulier aide la récup."}</p>` : ""}</div>`;
+}
+function garSetCard() {
+  if (Host.kind === "claude") return `<div id="garCard"></div>`;
+  const c = garCfg(), g = S.gar || {}, keyIn = ph => `<div class="say" style="margin-top:10px"><input id="garKeyIn" type="password" placeholder="${ph}" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Clé Garmin"><button class="send" data-act="garSave" aria-label="Brancher la montre">${garP ? '<span class="spin"></span>' : I.send}</button></div>`;
+  if (!c) return `<div class="card tight" id="garCard"><div class="lbl">Montre Garmin</div><div class="b" style="margin-top:2px">Brancher ta montre</div>
+    <div class="sm" style="margin-top:4px">Pas, sommeil, VFC, FC au repos, Body Battery, stress, dépense, activités et pesées de ta balance Garmin arrivent tout seuls. Lecture seule : rien n'est modifié chez Garmin.</div>
+    <ol class="steps sm"><li>Ouvre <a href="${GAR_PAGE}" target="_blank" rel="noopener">la page « Clé API personnelle »</a> de Garmin Connect et connecte-toi.</li><li>Touche « Créer une clé », accepte les conditions et choisis <b>1 an</b>. Copie la clé : Garmin ne la montre qu'une fois.</li><li>Colle-la ici.</li></ol>
+    ${keyIn("Ta clé Garmin")}<div class="xs mut" style="margin-top:8px">La clé reste sur ce téléphone, hors sauvegarde. Elle passe par ton relais privé, qui ne garde rien.</div></div>`;
+  const nd = Object.keys(g.d || {}).length, na = Object.keys(g.a || {}).length, nw = (g.w || []).length;
+  return `<div class="card tight" id="garCard"><div class="lbl">Montre Garmin</div><div class="b" style="margin-top:2px">${g.err === "key" ? "Clé refusée" : "Branchée"}</div>
+    <div class="sm" style="margin-top:4px">${g.at ? `Dernière lecture ${agoTxt(g.at)} : ${plural(nd, "jour")}, ${plural(na, "activité")}${nw ? `, ${plural(nw, "pesée importée", "pesées importées")}` : ""}.` : garP ? "Première lecture en cours…" : "Pas encore lue."}${g.miss?.length ? ` Pas reçu cette fois : ${g.miss.map(x => GMISS[x]).join(", ")}.` : ""}</div>
+    ${g.err ? `<div style="height:10px"></div>${note("warn", garErrTxt(g.err))}` : ""}
+    ${g.err === "key" ? `${keyIn("Nouvelle clé Garmin")}<div class="xs mut" style="margin-top:6px"><a href="${GAR_PAGE}" target="_blank" rel="noopener">Créer une nouvelle clé</a>, durée 1 an.</div>` : ""}
+    <div class="row" style="gap:8px;margin-top:10px"><button class="cta soft sm" data-act="garSync">${garP ? '<span class="spin"></span>' : "Mettre à jour"}</button><button class="cta soft sm" data-act="garDel">Retirer</button></div>
+    <div class="xs mut" style="margin-top:8px">Les chiffres sont ceux de ta dernière synchro montre → Garmin Connect : ouvre l'app Garmin Connect pour la forcer. La clé reste sur ce téléphone, hors sauvegarde ; Garmin te prévient par e-mail avant son expiration.</div></div>`;
+}
+function garFormNote() {
+  const rc = garRecovery(today()); if (!rc) return "";
+  return `<div style="height:12px"></div>${note(rc.lvl === 2 ? "ok" : rc.lvl === 1 ? "info" : "warn", `<span>Ta montre : <b>${RECT[rc.lvl].toLowerCase()}</b>${rc.why.length ? ` (${esc(rc.why.join(", "))})` : ""}. ${["Choisis plutôt « Vidé ».", "« Normal », sans forcer de record.", "Tu peux viser « En forme » si tu le sens."][rc.lvl]}</span>`, I.watch)}`;
+}
+
+/* ---------- Pour le coach et les bilans ---------- */
+function garLine(k) {
+  const r = gDay(k), acts = gActs(k); if (!r && !acts.length) return "";
+  const P = [], b = garBase(k, "rhr"), rc = garRecovery(k);
+  if (r?.st != null) P.push(`${int(r.st)} pas${r.sg ? ` (objectif ${int(r.sg)})` : ""}`);
+  if (r?.sl?.s) P.push(`sommeil ${hDur(r.sl.s)}${r.sl.sc ? ` score ${r.sl.sc}` : ""}${r.sl.b && r.sl.w ? ` de ${r.sl.b} à ${r.sl.w}` : ""}${r.sl.d ? `, profond ${hDur(r.sl.d)}` : ""}${r.sl.r ? `, paradoxal ${hDur(r.sl.r)}` : ""}${r.sl.ac ? `, ${plural(r.sl.ac, "réveil")}` : ""}`);
+  if (r?.hv?.n) P.push(`VFC ${r.hv.n} ms${HRV_FR[r.hv.s] ? ` (${HRV_FR[r.hv.s]})` : ""}`);
+  if (r?.rhr) P.push(`FC au repos ${r.rhr}${b ? ` (sa normale ${Math.round(b)})` : ""}`);
+  if (r?.bmax != null) P.push(`Body Battery max ${r.bmax}${k === today() && r.bnow != null ? `, maintenant ${r.bnow}` : ""}`);
+  if (r?.sa != null) P.push(`stress moyen ${r.sa}`);
+  if (r?.im) P.push(`${r.im} min intensives`);
+  if (r?.kt) P.push(`dépense ${int(r.kt)} kcal dont ${int(r.ka || 0)} actives (indicatif)`);
+  if (rc) P.push(`récup ${["faible", "moyenne", "bonne"][rc.lvl]}`);
+  const L = [`Montre${r?.lt && k === today() ? ` (synchronisée jusqu'à ${r.lt})` : ""} : ${P.join(", ") || "rien de mesuré"}.`];
+  if (acts.length) L.push(`Activités enregistrées par la montre (déjà dans l'app) : ${acts.map(a => [a.t, a.n || gTy(a), a.n && a.n !== gTy(a) ? `(${gTy(a)})` : "", a.min ? a.min + " min" : "", a.km ? fmt(a.km, 2) + " km" : "", a.kcal ? int(a.kcal) + " kcal" : "", a.hr ? "FC moy. " + a.hr : "", a.sets ? plural(a.sets, "série") : ""].filter(Boolean).join(" ")).join(" ; ")}.`);
+  return L.join("\n");
+}
+function garProgress() {
+  if (!garOn() || !S.gar?.at) return "";
+  const t = today(), y = addDays(t, -1), st = garStat(addDays(y, -6), y, "st"), st0 = garStat(addDays(y, -13), addDays(y, -7), "st"), sl = garStat(addDays(t, -6), t, "sl");
+  const rh = garStat(addDays(t, -6), t, "rhr"), hv = garStat(addDays(t, -6), t, "hv"), b = garBase(t, "rhr"), bed = garBed(t), wi = garWeekIM(t);
+  const P = [st.v != null ? `${int(st.v)} pas/jour${st0.v != null ? ` (7 jours d'avant : ${int(st0.v)})` : ""}` : "", sl.v != null ? `sommeil ${hDur(sl.v)} par nuit` : "", rh.v != null ? `FC au repos ${Math.round(rh.v)}${b ? ` (normale ${Math.round(b)})` : ""}` : "",
+    hv.v != null ? `VFC ${Math.round(hv.v)} ms` : "", bed ? `coucher moyen ${bed.avg} ± ${bed.dev} min` : "", `${wi.im}/${wi.ig} min intensives cette semaine`].filter(Boolean);
+  return `Montre, 7 derniers jours : ${P.join(", ")}. Dernière lecture ${agoTxt(S.gar.at)}.`;
+}
+const garWeekTxt = k => { const r = gDay(k); return r ? [r.st != null ? `${int(r.st)} pas` : "", r.sl?.s ? `sommeil ${hDur(r.sl.s)}` : ""].filter(Boolean).map(x => ", " + x).join("") : ""; };
+
 /* ================= Actions ================= */
 const A = {
   go: d => go(d.t),
+  garSetup: () => { settingsSheet(); setTimeout(() => document.getElementById("garCard")?.scrollIntoView({ block: "start", behavior: "smooth" }), 400); },
+  garLater: () => { S.ui.garHide = true; save(); render(); toast("D'accord. Tu la brancheras dans Réglages quand tu veux."); },
+  garSave: async () => {
+    const v = val("garKeyIn").replace(/\s+/g, "");
+    if (/^sk-ant-/i.test(v)) { toast("Ça, c'est ta clé Anthropic. Ici, il faut la clé de Garmin Connect."); return; }
+    if (v.length < 16 || v.length > 4000) { toast(v ? "Clé incomplète : copie-la en entier depuis Garmin Connect." : "Colle d'abord ta clé Garmin."); return; }
+    if (garP) await garP;
+    const old = garCfg(); jset(GARK, { key: v }); if (S.gar) { S.gar.err = ""; save(); }
+    const p = garSync(true); garPaint(); const r = await p;
+    if (r?.ok) { S.ui.garHide = false; save(); render(); toast(`Montre branchée : ${plural(Object.keys(S.gar?.d || {}).length, "jour reçu", "jours reçus")}.`); }
+    else if (r?.err === "key") { if (old) jset(GARK, old); else { try { localStorage.removeItem(GARK); } catch (e) {} if (S.gar && !S.gar.at) delete S.gar; save(); } garPaint(); toast("Garmin refuse cette clé. Recopie-la en entier, ou crée-en une nouvelle."); }
+    else if (r) toast(`Clé gardée. ${garErrTxt(r.err)}`);
+  },
+  garSync: async () => { if (!garCfg()) return; const p = garSync(true); garPaint(); const r = await p; if (r?.ok) toast(r.nw ? `Montre à jour · ${plural(r.nw, "pesée importée", "pesées importées")}` : "Montre à jour"); else if (r && !r.gone) toast(garErrTxt(r.err)); },
+  garDel: () => sheet(`<h3>Retirer la montre ?</h3><p class="mut" style="margin:-4px 2px 14px">La clé est effacée de ce téléphone et les données de la montre quittent l'app. Tes pesées restent. Pour couper aussi côté Garmin, supprime la clé dans Garmin Connect.</p><button class="cta acc sm" data-act="garDelOk">Retirer la montre</button><div style="height:8px"></div><button class="cta soft sm" data-act="settings">Annuler</button>`),
+  garDelOk: () => { try { localStorage.removeItem(GARK); } catch (e) {} delete S.gar; garNext = 0; undoSnap = null; save(); render(); settingsSheet(); toast("Montre retirée."); },
   settings: () => settingsSheet(),
   closeSheet: () => closeSheet(),
   start: d => { if (S.active) { go("gym"); return; } const k = cur(); if (peek(k).workout) { toast(past() ? "Séance déjà notée ce jour-là : touche Corriger." : "Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
@@ -1942,9 +2270,12 @@ document.addEventListener("keydown", e => {
   if (e.target.id === "codeIn") { e.preventDefault(); A.unlock(); }
   if (e.target.id === "askText") { e.preventDefault(); A.ask({}); }
   if (e.target.id === "chatIn") { e.preventDefault(); A.chatSend(); }
+  if (e.target.id === "garKeyIn") { e.preventDefault(); A.garSave(); }
 });
 document.addEventListener("input", e => { if (e.target.id === "cmpR") { const v = +e.target.value; document.getElementById("cmpB")?.style.setProperty("clip-path", `inset(0 ${100 - v}% 0 0)`); document.getElementById("cmpL")?.style.setProperty("left", v + "%"); } if (e.target.tagName === "TEXTAREA") { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; } });
-document.getElementById("toastUndo").onclick = () => { if (undoSnap) { S = JSON.parse(undoSnap); undoSnap = null; save(); render(); } document.getElementById("toast").classList.remove("show"); };
+document.getElementById("toastUndo").onclick = () => { if (undoSnap) { const g = S.gar, gw = S.weights.filter(w => w.src === "garmin"); S = JSON.parse(undoSnap); undoSnap = null;
+    // Annuler ton dernier geste ne doit pas effacer ce que la montre a envoyé entre-temps.
+    if (g) { S.gar = g; for (const w of gw) if (!S.weights.some(x => x.d === w.d)) S.weights.push(w); } save(); render(); } document.getElementById("toast").classList.remove("show"); };
 document.getElementById("sheetBg").onclick = closeSheet;
 document.addEventListener("focusin", e => { if (e.target.id === "chatIn") { document.body.classList.add("kb"); setTimeout(() => chatScroll(true), 350); } });
 document.addEventListener("focusout", e => { if (e.target.id === "chatIn") setTimeout(() => { if (document.activeElement?.id !== "chatIn") { const st = chatStick; document.body.classList.remove("kb"); if (st) chatScroll(true); } }, 100); });
@@ -1970,7 +2301,9 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) { hid
   // Une feuille ouverte sur l'ancien jour est fermée aussi : sinon elle enregistrerait au mauvais jour.
   if (sel && !S.active && away > 30 * 60000) { sel = null; closeSheet(); window.scrollTo(0, 0); }
   if (away > 60000) { swApply(true); swCheck(true); } // une mise à jour publiée arrive sans fermer l'app
-  if (!document.getElementById("sheet").classList.contains("show")) { render(); checkpointPopup(); } }); // bilan du lundi / du 1er aussi au retour d'arrière-plan
+  if (!document.getElementById("sheet").classList.contains("show")) { render(); checkpointPopup(); } // bilan du lundi / du 1er aussi au retour d'arrière-plan
+  garSync(); });
+setInterval(() => { if (!document.hidden) garSync(); }, 5 * 60000); // montre : toutes les 5 minutes tant que l'app est ouverte
 try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
 
 (async () => {
@@ -1984,6 +2317,7 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
   render();
   checkpointPopup();
   claudeBoot();
+  garSync();
   if ("serviceWorker" in navigator && !window.claude) try {
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener("message", e => { if (e.data === "updated") { swNew = true; swApply(); } });
