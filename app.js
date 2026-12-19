@@ -503,6 +503,9 @@ const M = (key, f) => { memo ||= new Map(); if (!memo.has(key)) memo.set(key, f(
 const byD = (a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0;
 const monday = k => addDays(k, -((dOf(k).getDay() + 6) % 7));
 const startKey = () => PLAN.start || PLAN.phases[0]?.from || today();
+// Premier jour noté : début du plan, ou premier jour où l'app a servi s'il a commencé après. Les jours d'avant ne sont pas des zéros.
+const scoreFrom = () => M("from", () => { const s0 = startKey(), wd = new Set(S.weights.map(w => w.d));
+  return Object.keys(S.days).filter(k => { const d = S.days[k]; return k >= s0 && (d.meals?.length || d.sets?.length || d.workout || d.acts?.length || wd.has(k) || Object.values(d.checks || {}).some(Boolean)); }).sort()[0] || s0; });
 const planned = k => progDays().some(x => x.dow === dow(k));
 function allKeys() { return M("keys", () => { const s = new Set(Object.keys(S.days)); for (const a of [S.weights, S.waist, S.photos]) for (const x of a) s.add(x.d); return [...s].filter(k => k <= today()).sort(); }); }
 function dayScore(k) { return M("sc" + k, () => {
@@ -544,9 +547,9 @@ const avg7 = (k, min = 3) => { const a = S.weights.filter(w => w.d >= addDays(k,
 function periodStats(from, to) {
   const t = today(), end = to > t ? t : to, ks = []; for (let k = from; k <= end; k = addDays(k, 1)) ks.push(k);
   // Le jour en cours ne pèse sur la note et les moyennes qu'une fois validé : un mardi à 19 h ne doit pas plomber la semaine.
-  const live = ks[ks.length - 1] === t && dayScore(t).total < 70, kd = live ? ks.slice(0, -1) : ks;
+  const live = ks[ks.length - 1] === t && dayScore(t).total < 70, f0 = scoreFrom(), kd = (live ? ks.slice(0, -1) : ks).filter(k => k >= f0);
   const sc = kd.map(dayScore), sets = ks.flatMap(k => peek(k).sets), logged = kd.filter(k => peek(k).meals.length >= 2);
-  const plannedN = ks.filter(k => planned(k) && k >= startKey() && (k < t || peek(k).workout)).length, done = ks.filter(k => peek(k).workout).length;
+  const plannedN = ks.filter(k => planned(k) && k >= f0 && (k < t || peek(k).workout)).length, done = ks.filter(k => peek(k).workout).length;
   const mk = k => macros(peek(k).meals), prs = [...new Set(ks.flatMap(k => prEvents()[k] || []))];
   const ups = [];
   for (const name of new Set(sets.map(s => s.ex))) {
@@ -557,7 +560,7 @@ function periodStats(from, to) {
   const span = ks.length, prevFrom = addDays(from, -span), prevVol = sum(Object.keys(S.days).filter(k => k >= prevFrom && k < from), k => volOf(S.days[k].sets));
   const waistIn = S.waist.filter(w => w.d >= from && w.d <= end).sort(byD), waistPrev = S.waist.filter(w => w.d < from).sort(byD).pop();
   return {
-    from, end, days: kd.length, live, sc, avg: sc.length ? sum(sc, s => s.total) / sc.length : 0, valid: sc.filter(s => s.total >= 70).length,
+    from, start: ks.find(k => k >= f0) || from, end, days: kd.length, live, sc, avg: sc.length ? sum(sc, s => s.total) / sc.length : 0, valid: sc.filter(s => s.total >= 70).length,
     plannedN, done, sets: sets.length, vol: volOf(sets), prevVol, prs, ups: ups.sort((a, b) => b.gain - a.gain),
     logged: logged.length, kcal: logged.length ? sum(logged, k => mk(k).kcal) / logged.length : null, planKcal: logged.length ? sum(logged, k => dayPlan(k).kcal) / logged.length : null,
     prot: logged.length ? sum(logged, k => mk(k).protein) / logged.length : null, planProt: logged.length ? sum(logged, k => dayPlan(k).p) / logged.length : null,
@@ -669,7 +672,7 @@ function bilanHTML(kind, off) {
   const kp = [[`${s.done}<small>/${s.plannedN}</small>`, "séances"], [`${fmt(s.vol / 1000)}<small> t</small>`, "soulevées"], [s.prs.length, "records"], [s.kcal != null ? int(s.kcal) : "—", "kcal / jour"], [s.prot != null ? `${pct(s.prot, s.planProt)}<small> %</small>` : "—", "protéines"],
     [s.w0 != null && s.w1 != null ? `${s.w1 <= s.w0 ? "−" : "+"}${fmt(Math.abs(s.w1 - s.w0))}<small> kg</small>` : s.w1 != null ? `${fmt(s.w1)}<small> kg</small>` : "—", s.w0 != null && s.w1 != null ? "poids moyen" : "poids"]];
   const coach = kind === "w" && off === 0 ? coachCalls() : [];
-  return `<div class="bhead"><div><div class="lbl">${esc(P.label)} · ${shortDate(s.from)} → ${shortDate(s.end)}</div><div class="num big">${s.days ? `${g}<small>/100</small>` : "—"}</div><div class="xs mut">${s.days ? `${s.valid}/${s.days} ${s.days > 1 ? "jours validés" : "jour validé"}` : "Note dès le premier jour validé"}${s.live && s.days ? " · aujourd'hui compté une fois validé" : ""} · +${int(s.xp)} XP</div></div>${s.days ? `<div class="grade" style="--g:${gradeCol(g)}">${grade(g)}</div>` : ""}</div>
+  return `<div class="bhead"><div><div class="lbl">${esc(P.label)} · ${shortDate(s.start)} → ${shortDate(s.end)}</div><div class="num big">${s.days ? `${g}<small>/100</small>` : "—"}</div><div class="xs mut">${s.days ? `${s.valid}/${s.days} ${s.days > 1 ? "jours validés" : "jour validé"}` : "Note dès le premier jour validé"}${s.live && s.days ? " · aujourd'hui compté une fois validé" : ""} · +${int(s.xp)} XP</div></div>${s.days ? `<div class="grade" style="--g:${gradeCol(g)}">${grade(g)}</div>` : ""}</div>
   <div class="kgrid">${kp.map(([v, l]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div></div>`).join("")}</div>
   ${s.ups.length ? `<div class="lbl" style="margin:14px 0 6px">Tes plus gros progrès</div>${s.ups.slice(0, 3).map(u => `<div class="brow"><span class="sm b grow">${esc(u.name)}</span><span class="xs mut">${fmt(u.a.kg)}×${u.a.reps} → </span><span class="num" style="color:var(--ok)">${fmt(u.b.kg)}×${u.b.reps}</span></div>`).join("")}` : ""}
   ${good.length ? `<div class="lbl" style="margin:14px 0 6px">Ce qui a marché</div>${good.map(x => note("ok", x)).join("")}` : ""}
@@ -685,7 +688,7 @@ function bilansCard() {
 }
 function bilanBrief(kind, off) {
   const P = periodOf(kind, off), s = periodStats(P.from, P.to), ad = adaptive(), n = v => v != null ? int(v) : "?";
-  return `Bilan ${P.label} (${P.from} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (période d'avant ${int(s.prevVol)} kg), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.`;
+  return `Bilan ${P.label} (${s.start} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (période d'avant ${int(s.prevVol)} kg), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.`;
 }
 function badgesCard() {
   const B = badgeList(), ok = B.filter(b => b.ok), next = B.filter(b => !b.ok && !b.goal).sort((a, b) => b.v / b.n - a.v / b.n).slice(0, 3);
