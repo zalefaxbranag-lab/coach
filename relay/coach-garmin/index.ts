@@ -3,6 +3,7 @@
 // l'aller-retour à la place de l'iPhone. Il ne garde rien : la clé et le jeton arrivent dans la requête,
 // repartent dans la réponse, et ne sont jamais écrits ni journalisés. Il ne parle qu'à Garmin, et seulement
 // aux 5 lectures ci-dessous (schéma officiel : developer.garmin.com, Personal API Swagger Docs).
+// Déploiement : vérification JWT désactivée (verify_jwt = false), l'app n'a pas de compte Supabase.
 const G = Deno.env.get("COACH_GARMIN_BASE") || "https://personal.connectapi.garmin.com"; // variable : tests seulement
 const TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token";
 const ORIGINS = [/^https:\/\/zalefaxbranag-lab\.github\.io$/, /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/];
@@ -12,7 +13,7 @@ const reads = (f: string, t: string): Record<string, string> => ({
   days: `/usersummary-service/v2/dailysummaries?startDate=${f}&endDate=${t}`,
   sleep: `/sleep-service/sleep/dailySleepSummariesByDate?startDate=${f}&endDate=${t}`,
   hrv: `/hrv-service/hrv/daily/${f}/${t}`,
-  acts: `/activitylist-service/activities/search/activities?start=0&limit=50&startDate=${f}&endDate=${t}`,
+  acts: `/activitylist-service/activities/search/activities?start=0&limit=100&startDate=${f}&endDate=${t}`,
   weight: `/weight-service/weight/range/${f}/${t}?includeAll=true`,
 });
 
@@ -20,7 +21,7 @@ const reads = (f: string, t: string): Record<string, string> => ({
 // sous le 2e niveau, une liste longue ne garde que ses 2 derniers points (la valeur la plus récente).
 function prune(v: unknown, d = 0): unknown {
   if (Array.isArray(v)) {
-    const a = d <= 1 ? v.slice(0, 60) : v.length > 12 ? v.slice(-2) : v;
+    const a = d <= 1 ? v.slice(0, 120) : v.length > 12 ? v.slice(-2) : v;
     return a.map((x) => prune(x, d + 1));
   }
   if (v && typeof v === "object") {
@@ -79,11 +80,9 @@ Deno.serve(async (req: Request) => {
   };
   const getAll = async (tok: string) => {
     const R = reads(from, to), res: Record<string, unknown> = {}, errs: Record<string, number> = {};
-    let unauth = false;
     await Promise.all(Object.entries(R).map(async ([name, path]) => {
       try {
         const r = await fetch(G + path, { headers: { Accept: "application/json", Authorization: `Bearer ${tok}` }, signal: AbortSignal.timeout(15000) });
-        if (r.status === 401) { unauth = true; return; }
         if (!r.ok) { errs[name] = r.status; return; }
         const txt = await r.text();
         res[name] = txt ? prune(JSON.parse(txt)) : null;
@@ -91,6 +90,8 @@ Deno.serve(async (req: Request) => {
         errs[name] = 0;
       }
     }));
+    // Jeton refusé seulement si rien n'est passé : une seule lecture en 401 (un service fermé) n'est pas une clé expirée.
+    const unauth = Object.keys(res).length === 0 && Object.values(errs).includes(401);
     return { res, errs, unauth };
   };
 

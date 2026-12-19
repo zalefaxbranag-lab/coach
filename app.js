@@ -77,7 +77,7 @@ const Host = { kind: "local", col: null, ready: false, sample: null, dict: null,
 function coreDoc() { const { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, lvlSeen } = S; return { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, lvlSeen }; }
 let flushT;
 // Mémoire du téléphone pleine : on libère d'abord la place prise par la conversation du coach (tes données passent avant).
-function save() { memo = null; const j = JSON.stringify(S); if (!LS.set(KEY, j)) { try { CH.seg = null; CH.view = CH.view.slice(-40); jset(CHATK, CH); } catch (e) {} if (!LS.set(KEY, j)) LS.warn(); } if (Host.ready && Host.col) { clearTimeout(flushT); flushT = setTimeout(flush, 600); } }
+function save() { memo = null; const j = JSON.stringify(S); if (!LS.set(KEY, j)) { try { CH.seg = null; CH.view = CH.view.slice(-40); jset(CHATK, CH); } catch (e) {} if (!LS.set(KEY, j)) { LS.full = true; LS.warn(); } } if (LS.full && LS.get(KEY) === j) LS.full = false; if (Host.ready && Host.col) { clearTimeout(flushT); flushT = setTimeout(flush, 600); } }
 function flush() {
   const docs = { core: coreDoc() };
   for (const k in S.days) docs["d-" + k] = S.days[k];
@@ -182,6 +182,12 @@ const exOf = n => { if (exMapP !== PLAN) { exMapP = PLAN; exMap = new Map(); for
 const volOf = sets => sum(sets, s => { const e = exOf(s.ex); return e?.unit === "sec" ? 0 : (+s.reps || 0) * (+s.kg || 0) * (e?.perHand ? 2 : 1); });
 function history(name, wid, before) { return Object.keys(S.days).sort().filter(k => !before || k < before).map(k => ({ k, sets: S.days[k].sets.filter(s => s.ex === name && (!wid || s.wid !== wid)) })).filter(x => x.sets.length); }
 const lastSession = (name, wid, before) => { const h = history(name, wid, before); return h[h.length - 1] || null; };
+// Record : mieux que le meilleur des séances d'avant, et que les séries déjà validées plus tôt dans cette séance.
+function isPR(name, wid, k, st, others) {
+  let b = best(name, wid, k); if (!b) return false;
+  for (const o of others) if (o !== st && o.done && (o.t || 0) < (st.t || Infinity) && (o.kg > b.kg || (o.kg === b.kg && o.reps > b.reps))) b = o;
+  return st.kg > b.kg || (st.kg === b.kg && st.reps > b.reps);
+}
 function best(name, wid, before) { let b = null; for (const { k, sets } of history(name, wid, before)) for (const s of sets) if (!b || s.kg > b.kg || (s.kg === b.kg && s.reps > b.reps)) b = { ...s, k }; return b; }
 const score = s => s.kg > 0 ? s.kg * (1 + s.reps / 30) : s.reps;
 function stalled(name) { const h = history(name).slice(-4).map(x => Math.max(...x.sets.map(score))); return h.length === 4 && Math.max(h[1], h[2], h[3]) <= h[0]; }
@@ -189,16 +195,18 @@ function stalled(name) { const h = history(name).slice(-4).map(x => Math.max(...
 /* ================= Toast, annuler, son, confettis ================= */
 let undoSnap = null, toastT;
 function toast(msg, undo = false) {
+  if (LS.full && undo) { msg = "Pas enregistré : mémoire du téléphone pleine."; undo = false; } // jamais « noté ✓ » sur un ajout perdu
   document.getElementById("toastText").textContent = msg;
   document.getElementById("toastUndo").classList.toggle("hidden", !undo);
   const t = document.getElementById("toast"); t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600);
 }
 function act(msg, fn) { undoSnap = JSON.stringify(S); fn(); save(); render(); if (msg) toast(msg, true); }
 let audio;
-function unlockAudio() { try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === "suspended") audio.resume(); } catch (e) {} }
+function unlockAudio() { try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); if (audio.state !== "running") audio.resume().catch(() => {}); } catch (e) {} }
 function beep() {
   try { navigator.vibrate?.([180, 90, 180]); } catch (e) {}
   if (!audio) return;
+  try { if (audio.state !== "running") audio.resume().catch(() => {}); } catch (e) {} // iOS met le son en pause après un appel ou une coupure
   try { [0, .22, .44].forEach((d, i) => { const o = audio.createOscillator(), g = audio.createGain(); o.type = "sine"; o.frequency.value = i === 2 ? 1320 : 880; o.connect(g); g.connect(audio.destination); const t = audio.currentTime + d; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.35, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .18); o.start(t); o.stop(t + .2); }); } catch (e) {}
 }
 function confetti() {
@@ -258,32 +266,60 @@ function kcalRing(pct, size, w, inner) {
   const r = (size - w) / 2, c = 2 * Math.PI * r, p = Math.min(1, Math.max(0, pct));
   return `<div class="ringwrap" style="width:${size}px;height:${size}px"><svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><defs><linearGradient id="kg${size}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF7A3D"/><stop offset=".55" stop-color="#FF3D5E"/><stop offset="1" stop-color="#E8247A"/></linearGradient></defs><circle class="tr" cx="${size / 2}" cy="${size / 2}" r="${r}" stroke-width="${w}"/><circle class="pr" cx="${size / 2}" cy="${size / 2}" r="${r}" stroke-width="${w}" stroke="url(#kg${size})" stroke-dasharray="${c}" stroke-dashoffset="${p > 0 ? c * (1 - p) : c}" style="--c:${c}"/></svg><div class="ringin">${inner}</div></div>`;
 }
+// Couleurs des grandeurs, les mêmes partout (vérifiées : lisibles sur fond sombre, distinctes pour les daltoniens).
+const COL = { kcal: ["#FF7A3D", "#E8247A"], prot: ["#7C8CF8", "#B3BCFF"], steps: ["#6AAE2A", "#B4E45E"], hab: ["#E5A21B", "#FFD36B"] };
+// Anneaux concentriques façon montre : un par grandeur, la piste teintée de sa couleur.
+// Anneaux concentriques. Chaque anneau part de sa dernière valeur affichée : il se remplit sous tes yeux quand tu notes quelque chose.
+const RPREV = {};
+function rings(rs, size, w, gap, inner) {
+  let defs = "", body = "";
+  rs.forEach((r, i) => {
+    const rad = (size - w) / 2 - i * (w + gap), c = 2 * Math.PI * rad, p = Math.min(1, Math.max(0, r.p || 0)), id = `rg${r.id}${size}`;
+    const to = +(p > 0 ? c * (1 - p) : c).toFixed(2), from = RPREV[id] ?? to; RPREV[id] = to;
+    defs += `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${r.c[0]}"/><stop offset="1" stop-color="${r.c[1]}"/></linearGradient>`;
+    body += `<circle class="tr" cx="${size / 2}" cy="${size / 2}" r="${rad}" stroke-width="${w}"/><circle class="pr" cx="${size / 2}" cy="${size / 2}" r="${rad}" stroke-width="${w}" stroke="url(#${id})" stroke-dasharray="${c}" stroke-dashoffset="${from}" data-to="${to}" style="--c:${c}"/>`;
+  });
+  return `<div class="ringwrap" style="width:${size}px;height:${size}px"><svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><defs>${defs}</defs>${body}</svg>${inner ? `<div class="ringin rcen">${inner}</div>` : ""}</div>`;
+}
+function ringsGo(root = document) { const n = root.querySelectorAll(".ring .pr[data-to]"); if (n.length) requestAnimationFrame(() => requestAnimationFrame(() => n.forEach(e => e.setAttribute("stroke-dashoffset", e.dataset.to)))); }
+// Retour haptique sur iPhone (iOS 18 et plus) : un interrupteur caché, « touché » au moment du geste. Sans effet ailleurs.
+let hapL = null;
+function hapt() {
+  try { if (!hapL) { hapL = document.createElement("label"); hapL.setAttribute("aria-hidden", "true"); hapL.style.cssText = "position:fixed;left:-300px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none"; hapL.innerHTML = '<input type="checkbox" switch tabindex="-1">'; document.body.appendChild(hapL); } hapL.click(); } catch (e) {}
+}
 const GRAD = "linear-gradient(90deg,#FF7A3D,#E8247A)";
 const bar = (pct, color) => `<div class="bar"><i style="width:${Math.min(100, Math.max(0, pct * 100))}%;background:${color}"></i></div>`;
 const macroRow = (l, v, g, c) => `<div class="macro"><span class="lbl">${l}</span><span class="v">${int(v)}<small> / ${int(g)} g</small></span>${bar(v / (g || 1), c)}</div>`;
 const note = (k, t, icon) => `<div class="note ${k}">${icon || { warn: I.warn, ok: I.check, info: I.info, ai: I.spark, next: I.clock }[k] || I.info}<div>${t}</div></div>`;
 function lineChart(points, { color = "#FF5A36", target = null, avg = null, unit = "kg", h = 150 } = {}) {
   if (points.length < 2) return `<div class="empty">Il faut au moins 2 mesures pour tracer la courbe.</div>`;
-  const W = 340, H = h, gid = "lg" + color.slice(1), vals = points.map(p => p.v).concat(target ? [target] : []).concat(avg ? avg.map(a => a.v) : []);
+  // Tracé à gauche, échelle (haut / bas, en valeurs) dans une marge à droite : l'axe ne part pas de zéro, il faut pouvoir le lire.
+  const W = 340, PW = W - 46, H = h, gid = "lg" + color.slice(1), vals = points.map(p => p.v).concat(target ? [target] : []).concat(avg ? avg.map(a => a.v) : []);
   let lo = Math.min(...vals), hi = Math.max(...vals); if (hi - lo < 1.5) { const m = (hi + lo) / 2; lo = m - .75; hi = m + .75; }
   const t0 = dOf(points[0].d).getTime(), t1 = dOf(points[points.length - 1].d).getTime();
-  const X = d => 6 + (dOf(d).getTime() - t0) / Math.max(1, t1 - t0) * (W - 12), Y = v => 12 + (hi - v) / (hi - lo) * (H - 30);
+  const X = d => 6 + (dOf(d).getTime() - t0) / Math.max(1, t1 - t0) * (PW - 12), Y = v => 12 + (hi - v) / (hi - lo) * (H - 30);
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>`;
-  for (let i = 0; i < 3; i++) { const y = 12 + i * (H - 30) / 2; s += `<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="#ffffff0d"/>`; }
-  if (target) s += `<line x1="0" x2="${W}" y1="${Y(target)}" y2="${Y(target)}" stroke="#2FD08A" stroke-dasharray="4 5" opacity=".8"/><text x="${W}" y="${Y(target) - 6}" text-anchor="end" style="fill:#2FD08A">cible ${fmt(target)} ${unit}</text>`;
+  for (let i = 0; i < 3; i++) { const y = 12 + i * (H - 30) / 2; s += `<line x1="0" x2="${PW}" y1="${y}" y2="${y}" stroke="#ffffff0d"/>`; }
+  s += `<text x="${W}" y="16" text-anchor="end">${fmt(hi)}</text><text x="${W}" y="${H - 14}" text-anchor="end">${fmt(lo)} ${unit}</text>`;
+  if (target) s += `<line x1="0" x2="${PW}" y1="${Y(target)}" y2="${Y(target)}" stroke="#2FD08A" stroke-dasharray="4 5" opacity=".8"/><text x="4" y="${Y(target) - 6}" style="fill:#2FD08A">cible ${fmt(target)} ${unit}</text>`;
   const line = arr => arr.map((p, i) => (i ? "L" : "M") + X(p.d).toFixed(1) + " " + Y(p.v).toFixed(1)).join(" ");
   const src = avg && avg.length > 1 ? avg : points;
   s += `<path d="${line(src)} L${X(src[src.length - 1].d)} ${H - 18} L${X(src[0].d)} ${H - 18}Z" fill="url(#${gid})"/>`;
   if (src === avg) for (const p of points) s += `<circle cx="${X(p.d)}" cy="${Y(p.v)}" r="2.6" fill="#ffffff55"/>`;
   s += `<path d="${line(src)}" fill="none" stroke="${color}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`;
+  if (src !== avg && points.length <= 24) for (const p of points.slice(0, -1)) s += `<circle cx="${X(p.d)}" cy="${Y(p.v)}" r="3.5" fill="${color}" stroke="#15171C" stroke-width="2"/>`;
   const L = src[src.length - 1]; s += `<circle cx="${X(L.d)}" cy="${Y(L.v)}" r="6" fill="${color}" stroke="#15171C" stroke-width="3"/>`;
-  s += `<text x="0" y="${H - 2}">${shortDate(points[0].d)}</text><text x="${W}" y="${H - 2}" text-anchor="end">${shortDate(points[points.length - 1].d)}</text>`;
+  s += `<text x="0" y="${H - 2}">${shortDate(points[0].d)}</text><text x="${PW}" y="${H - 2}" text-anchor="end">${shortDate(points[points.length - 1].d)}</text>`;
   return s + "</svg>";
 }
-function bars(vals, labels, color) {
-  const W = 340, H = 110, n = vals.length, max = Math.max(...vals, 1), bw = W / n;
+// Barres. o.goal : ligne d'objectif en pointillés, les jours qui l'atteignent en plein, les autres en pâle.
+// Sans objectif : la dernière barre (la période en cours) en couleur, les autres en o.dim (ou en pâle).
+function bars(vals, labels, color, o = {}) {
+  const W = 340, H = 110, n = vals.length, max = Math.max(...vals, o.goal ? o.goal * 1.08 : 1, 1), bw = W / n;
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H + 18}">`;
-  vals.forEach((v, i) => { const h = Math.max(4, v / max * H), x = i * bw + bw * .18, w = bw * .64; s += `<rect x="${x}" y="${H - h}" width="${w}" height="${h}" rx="${Math.min(6, w / 2)}" fill="${v > 0 ? color : "#272B34"}" opacity="${i === n - 1 || v === 0 ? 1 : .55}"/>`; if (labels[i]) s += `<text x="${x + w / 2}" y="${H + 15}" text-anchor="middle">${labels[i]}</text>`; });
+  vals.forEach((v, i) => { const h = Math.max(4, v / max * H), x = i * bw + bw * .18, w = bw * .64, on = o.goal ? v >= o.goal : i === n - 1;
+    s += `<rect x="${x}" y="${H - h}" width="${w}" height="${h}" rx="${Math.min(6, w / 2)}" fill="${v <= 0 ? "#272B34" : on || !o.dim ? color : o.dim}" opacity="${v <= 0 || on || o.dim ? 1 : .42}"/>`; if (labels[i]) s += `<text x="${x + w / 2}" y="${H + 15}" text-anchor="middle">${labels[i]}</text>`; });
+  if (o.goal) { const y = H - o.goal / max * H; s += `<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="#F5F6F8" stroke-opacity=".45" stroke-width="1.5" stroke-dasharray="4 4"/>`; }
   return s + "</svg>";
 }
 
@@ -359,9 +395,9 @@ function foodTips(k) {
   if (isToday) {
     const next = dp.meals.find(x => !eaten(x.id) && hm(x.time) + 90 >= now);
     const missed = dp.meals.filter(x => !eaten(x.id) && hm(x.time) + 90 < now);
-    if (next && left > 0) tips.push({ k: "next", t: `<b>Prochain repas à ${hmTxt(next.time)} · ${esc(next.slot)}</b><br><span class="mut">${esc(next.items)}</span>` });
-    if (missed.length && left > 300) tips.push({ k: "info", t: `${missed.map(x => esc(x.slot)).join(", ")} : pas encore coché${missed.length > 1 ? "s" : ""}. Mangé ? Touche « Mangé » dans Repas.` });
-    if (leftP > 30 && now > 18 * 60 && left > -150) tips.push({ k: "info", t: `Il te manque ${int(leftP)} g de protéines : ne saute ni la collation ni le dîner.` });
+    if (next && left > 0) tips.push({ k: "next", id: "next", t: `<b>Prochain repas à ${hmTxt(next.time)} · ${esc(next.slot)}</b><br><span class="mut">${esc(next.items)}</span>` });
+    if (missed.length && left > 300) tips.push({ k: "info", id: "missed", t: `${missed.map(x => esc(x.slot)).join(", ")} : pas encore coché${missed.length > 1 ? "s" : ""}. Mangé ? Touche « Mangé » dans le plan, plus bas.` });
+    if (leftP > 30 && now > 18 * 60 && left > -150) tips.push({ k: "info", id: "prot", t: `Il te manque ${int(leftP)} g de protéines : ne saute ni la collation ni le dîner.` });
   }
   if (!tips.length) tips.push({ k: "ok", t: Math.abs(left) <= 150 ? "Journée pile dans le plan. Parfait." : "Tout est dans le plan. Continue comme ça." });
   return tips;
@@ -427,6 +463,7 @@ function reopenWorkout(k) {
   }
   for (const name of [...new Set(d.sets.filter(s => !used.has(s.id)).map(s => s.ex))]) exs.push({ name, alt: "", useAlt: false, t: exT({}), sets: d.sets.filter(s => s.ex === name).sort(byI).map(s => ({ id: s.id, min: 8, max: 12, kg: s.kg, reps: s.reps, done: true, t: s.t })) });
   const wid = d.sets.find(s => s.wid)?.wid || uid();
+  for (const e of exs) for (const st of e.sets) if (st.done) st.pr = isPR(exName(e), wid, k, st, e.sets); // records gardés à la réouverture
   act(null, () => { S.active = { v3: 1, id: wid, k, dayId: w.dayId, name: w.name, start: w.start || Date.now(), cur: 0, warm: !!w.warm, fin: { ...(w.fin || {}) }, exs, form: w.form || "ok", deload: deloadOn(k), edit: { workout: JSON.parse(JSON.stringify(w)), sets: d.sets.map(s => ({ ...s })) } }; S.rest = null; tab = "gym"; });
   window.scrollTo(0, 0);
   toast("Corrige ce que tu veux, puis touche Enregistrer.");
@@ -437,8 +474,7 @@ function toggleSet(ei, si) {
   unlockAudio();
   if (st.done) { act("Série annulée", () => { st.done = false; st.pr = false; const d = day(a.k); d.sets = d.sets.filter(x => x.id !== st.id); S.rest = null; }); return; }
   undoSnap = JSON.stringify(S);
-  const b = best(name, a.id, a.k), pr = !!b && (st.kg > b.kg || (st.kg === b.kg && st.reps > b.reps));
-  st.done = true; st.t = Date.now(); st.pr = pr;
+  st.done = true; st.t = Date.now(); const pr = st.pr = isPR(name, a.id, a.k, st, ex.sets);
   day(a.k).sets.push({ id: st.id, ex: name, reps: st.reps, kg: st.kg, t: st.t, wid: a.id, i: si });
   if (ex.sets.every(s => s.done)) { const ni = a.exs.findIndex(e => e.sets.some(s => !s.done)); if (ni >= 0) a.cur = ni; } else a.cur = ei;
   const finished = a.exs.every(e => e.sets.every(s => s.done));
@@ -475,7 +511,9 @@ function finishWorkout() {
   const prs = [...new Set(sets.filter(s => s.pr).map(s => s.ex))];
   const recs = a.exs.map(e => ({ name: exName(e), r: recommend(e) })).filter(x => x.r);
   const old = a.edit?.workout, late = !!(a.late || old?.late);
-  const start = old ? old.start : late ? null : a.start, end = old ? old.end : late ? null : Date.now();
+  // Séance restée ouverte (app fermée sans « Terminer ») : elle finit 2 min après la dernière série, pas au réveil.
+  const lastT = Math.max(0, ...sets.map(x => x.t || 0)), endNow = lastT && Date.now() - lastT > 45 * 60000 ? lastT + 2 * 60000 : Date.now();
+  const start = old ? old.start : late ? null : a.start, end = old ? old.end : late ? null : endNow;
   const later = name => Object.keys(S.days).some(k => k > a.k && S.days[k].sets.some(s => s.ex === name));
   const latest = !Object.keys(S.days).some(k => k > a.k && S.days[k].workout);
   const summary = { name: a.name, k: a.k, dur: start && end ? end - start : null, sets: sets.length, volume: volOf(sets), prs, recs, edit: !!a.edit, late };
@@ -610,6 +648,7 @@ function drops() { return M("drops", () => { const t = today(), lim = addDays(t,
 const inR = (r, k) => !!r && k >= r.from && k <= r.to;
 const deloadOn = k => inR(S.deload, k) || (S.deloads || []).some(r => inR(r, k));
 const refeedOn = k => inR(S.refeed, k) || (S.refeeds || []).some(r => inR(r, k));
+const rangeAt = (cur, arc, k) => [cur, ...(arc || [])].find(r => inR(r, k)) || cur || { to: k }; // la plage (en cours ou archivée) qui contient ce jour
 const archive = (f, r, until) => { if (r && r.from <= until) (S[f] ||= []).push({ from: r.from, to: r.to < until ? r.to : until }); }; // garde le passé d'une période remplacée ou arrêtée
 const refeedRule = () => (PLAN.tracking.manual || []).find(r => /faim|fatigue/i.test(r.t));
 
@@ -636,7 +675,16 @@ function celebrate() {
   if (S.lvlSeen == null) S.lvlSeen = lv.n; else if (lv.n > S.lvlSeen) { S.lvlSeen = lv.n; msg = `⭐ Niveau ${lv.n} · ${lv.title}`; }
   if (xpLast != null && lv.xp > xpLast) xpPop(lv.xp - xpLast);
   xpLast = lv.xp;
-  if (msg) { save(); setTimeout(() => { confetti(); toast(msg); }, 700); }
+  // Anneaux bouclés et journée validée : fêtés une fois chacun, le jour même. La première fois, on prend l'état actuel sans fêter.
+  const t = today(), sc = dayScore(t), r = garOn() ? gDay(t) : null, first = !S.ui.rc;
+  const shut = { kcal: sc.kcalOk, prot: sc.protOk, steps: r?.st != null && r.st >= (r.sg || 10000), hab: sc.hn > 0 && sc.hd === sc.hn };
+  if (S.ui.rc?.k !== t) S.ui.rc = { k: t, d: [] };
+  const nowShut = Object.keys(shut).filter(x => shut[x] && !S.ui.rc.d.includes(x)), RN = { kcal: "Calories dans le plan", prot: "Protéines atteintes", steps: "Objectif de pas atteint", hab: "Toutes tes habitudes cochées" };
+  let big = false;
+  if (nowShut.length) { S.ui.rc.d.push(...nowShut); if (!first && !msg) msg = `✓ ${RN[nowShut[nowShut.length - 1]]}`; }
+  if (sc.total >= 70 && S.ui.vd !== t) { if (!first) { const n = streak().n, v = `🔥 Journée validée${n > 1 ? ` · ${n} jours de série` : ""}`; msg = msg && !msg.startsWith("✓") ? `${msg} · ${v.slice(3)}` : v; big = true; } S.ui.vd = t; }
+  if (first || nowShut.length || big) save();
+  if (msg) { save(); setTimeout(() => { if (big || fresh.length || msg.startsWith("⭐")) confetti(); toast(msg); }, 700); }
 }
 function xpPop(n) { const el = document.getElementById("xpPop"); if (!el) return; el.textContent = `+${n} XP`; el.classList.remove("show"); void el.offsetWidth; el.classList.add("show"); }
 
@@ -669,7 +717,7 @@ function bilanHTML(kind, off) {
   }
   const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
   if (s.plannedN) (s.done >= s.plannedN ? good : bad).push(s.done >= s.plannedN ? `Toutes les séances faites (${s.done}/${s.plannedN}).` : `${plural(s.plannedN - s.done, "séance manquée", "séances manquées")}. Règle du plan : tu la fais à la place de la suivante.`);
-  if (s.prs.length) good.push(`${plural(s.prs.length, "record")} : ${s.prs.slice(0, 3).map(esc).join(", ")}${s.prs.length > 3 ? "…" : ""}.`);
+  if (s.prs.length) good.push(`${plural(s.prs.length, "record")} : ${s.prs.slice(0, 3).map(esc).join(" · ")}${s.prs.length > 3 ? "…" : "."}`);
   if (s.prevVol && s.vol) (s.vol >= s.prevVol ? good : bad).push(`Volume ${s.vol >= s.prevVol ? "+" : "−"}${Math.abs(Math.round((s.vol / s.prevVol - 1) * 100))} % par rapport à la période d'avant.`);
   if (s.logged < s.days * .7 && s.days >= 3) bad.push(`Repas notés ${s.logged}/${s.days} jours. Sans ça, je ne peux pas ajuster ton plan.`);
   if (s.prot != null) (s.prot >= s.planProt * .9 ? good : bad).push(`Protéines : ${pct(s.prot, s.planProt)} % de ta cible en moyenne.`);
@@ -715,8 +763,8 @@ function adaptCard() {
       <div style="text-align:right"><div class="num" style="font-size:22px;color:${inBand ? "var(--ok)" : "var(--warn)"}">${ad.perWeek <= 0 ? "−" : "+"}${fmt(Math.abs(ad.perWeek), 2)} kg</div><div class="xs mut">par semaine</div></div></div>
       ${band ? `<div class="xs mut" style="margin-top:8px">Rythme visé par ton plan (${esc(ad.ph.name)}) : ${band.metric === "loss" ? `perte de ${fmt(band.lo)} à ${fmt(band.hi)} kg` : `entre ${band.lo < 0 ? "−" : "+"}${fmt(Math.abs(band.lo))} et +${fmt(band.hi)} kg`} par semaine.</div>` : ""}
       <div class="xs mut" style="margin-top:4px">Tu manges en moyenne ${int(ad.intake)} kcal, ton plan en prévoit ${int(ad.plan)}.</div>`; }
-  return `<div class="card"><div class="lbl" style="margin-bottom:10px">Ton métabolisme, mesuré</div>${body}${calls.length ? `<div style="height:12px"></div>${calls.map(c => note(c.k, c.t)).join("")}` : ""}
-  ${refeedRule() && phaseNear(today()).day !== PLAN.phases[0].day ? (refeedOn(today()) ? `<div style="height:10px"></div>${note("info", `Semaine à ${int(dayPlan(today()).kcal)} kcal jusqu'au ${shortDate(S.refeed.to)}.`)}<div style="height:8px"></div><button class="btn" data-act="stopRefeed">Arrêter maintenant</button>` : `<div style="height:10px"></div><button class="btn" data-act="refeedAsk">Fatigue ou faim permanente ?</button>`) : ""}</div>`;
+  return `<div class="card"><div class="lbl" style="margin-bottom:10px">Ton métabolisme, mesuré</div>${body}${calls.length ? `<div style="height:12px"></div><button class="btn" data-act="bilan" data-b="w">${calls.length > 1 ? `Voir les ${calls.length} décisions du coach` : "Voir la décision du coach"}</button>` : ""}
+  ${refeedRule() && phaseNear(today()).day !== PLAN.phases[0].day ? (refeedOn(today()) ? `<div style="height:10px"></div>${note("info", `Semaine à ${int(dayPlan(today()).kcal)} kcal jusqu'au ${shortDate(rangeAt(S.refeed, S.refeeds, today()).to)}.`)}<div style="height:8px"></div><button class="btn" data-act="stopRefeed">Arrêter maintenant</button>` : `<div style="height:10px"></div><button class="btn" data-act="refeedAsk">Fatigue ou faim permanente ?</button>`) : ""}</div>`;
 }
 
 /* ---------- Photos : sur le téléphone, jamais envoyées ---------- */
@@ -787,7 +835,7 @@ function photoViewSheet(id) {
 function formSheet(id) {
   sheet(`<h3>Comment tu te sens ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Je cale ta séance là-dessus.</p>
   <div class="forms">${[["vide", "Vidé", "😮‍💨"], ["ok", "Normal", "🙂"], ["top", "En forme", "🔥"]].map(([f, l, e]) => `<button class="formb" data-act="startForm" data-id="${id}" data-f="${f}"><span class="emo">${e}</span>${l}</button>`).join("")}</div>
-  ${garFormNote()}${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(S.deload.to)} : une série de moins partout.`)}` : ""}
+  ${garFormNote()}${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(rangeAt(S.deload, S.deloads, today()).to)} : une série de moins partout.`)}` : ""}
   <div style="height:14px"></div><button class="cta soft sm" data-act="startLate" data-id="${id}">${I.check} Déjà faite : la noter sans chrono</button>`);
 }
 function checkpointPopup() {
@@ -812,22 +860,33 @@ function phaseChip(k) {
   const d = diffDays(ph.from, k) + 1, tot = diffDays(ph.from, ph.to) + 1;
   return `<span class="chip acc">${esc(ph.name)} · ${tot > 21 ? `sem. ${Math.ceil(d / 7)}/${Math.ceil(tot / 7)}` : `j ${d}/${tot}`}</span>`;
 }
-const header = (kicker, title, under = "") => `<div class="top"><div><div class="kicker">${kicker}</div><h1>${title}</h1>${under ? `<div style="margin-top:10px">${under}</div>` : ""}</div><div class="row" style="gap:8px"><button class="avatar" data-act="settings" aria-label="Réglages">${I.user}</button></div></div>`;
+const header = (kicker, title, under = "", right = "") => `<div class="top${under ? " hu" : ""}"><div><div class="kicker">${kicker}</div><h1>${title}</h1></div><div class="row" style="gap:8px">${right}<button class="avatar" data-act="settings" aria-label="Réglages">${I.user}</button></div></div>${under ? `<div class="under">${under}</div>` : ""}`;
+const greet = () => { const h = new Date().getHours(); return h >= DAY_START && h < 12 ? "Bonjour" : h >= 12 && h < 18 ? "Salut" : "Bonsoir"; };
+// Série en cours (bouton vers le bilan de la semaine) et niveau, toujours visibles en haut d'Aujourd'hui.
+function streakPill() { const st = streak(); return `<button class="streakp ${st.n ? "on" : ""}" data-act="bilan" data-b="w" aria-label="Série : ${plural(st.n, "jour validé", "jours validés")} d'affilée">${I.flame}<span class="num">${st.n}</span></button>`; }
+function levelChip() { const lv = level(); return `<span class="chip lv" title="${int(lv.xp - lv.lo)} / ${int(lv.hi - lv.lo)} XP">Niv. ${lv.n} · ${esc(lv.title)}<i><b style="width:${Math.max(4, Math.round(lv.pct * 100))}%"></b></i></span>`; }
 function weekStrip(k) {
   const t = today(), mon = addDays(k, -((dOf(k).getDay() + 6) % 7)), L = ["L", "M", "M", "J", "V", "S", "D"];
   return `<div class="week">${L.map((l, i) => { const dk = addDays(mon, i), planned = progDays().some(x => x.dow === dow(dk));
     return `<button class="wd ${dk === k ? "today" : ""} ${dk === t && dk !== k ? "now" : ""} ${peek(dk).workout ? "done" : planned ? "plan" : ""}" data-act="pickDay" data-k="${dk}" ${dk > t ? "disabled" : ""} aria-label="${longDate(dk)}">${l}<b>${dOf(dk).getDate()}</b><i></i></button>`; }).join("")}</div>`;
 }
-function dayBar(k) {
+function dayBar(k, week = false) {
   const p = k !== today(), h = new Date().getHours();
   const sub = p ? "Jour passé · tout ce que tu notes va ici" : h < DAY_START ? `Aujourd'hui · ta journée finit à ${DAY_START} h` : "Aujourd'hui";
   return `<div class="dbar ${p ? "past" : ""}"><div class="row" style="gap:8px"><button class="round" data-act="dayNav" data-n="-1" aria-label="Jour précédent">‹</button>
     <label class="dmid"><span class="b">${longDate(k)}</span><span class="xs ${p ? "wtx" : "mut"}">${sub}</span><input type="date" id="dayIn" value="${k}" max="${today()}" aria-label="Choisir un jour"></label>
     <button class="round" data-act="dayNav" data-n="1" ${p ? "" : "disabled"} aria-label="Jour suivant">›</button></div>
-    ${p ? `<button class="btn back" data-act="dayToday">Revenir à aujourd'hui</button>` : ""}</div>`;
+    ${week ? weekStrip(k) : ""}${p ? `<button class="btn back" data-act="dayToday">Revenir à aujourd'hui</button>` : ""}</div>`;
 }
+// Séance démarrée puis app fermée sans « Terminer » : plus aucune série depuis 45 min, ou commencée un autre jour.
+const staleActive = () => { const a = S.active; if (!a || a.edit || a.late) return false;
+  const lastT = Math.max(a.start || 0, ...a.exs.flatMap(e => e.sets.filter(s => s.done).map(s => s.t || 0)));
+  return a.k < today() || Date.now() - lastT > 45 * 60000; };
 function sessionHero(k) {
   const a = S.active, p = k !== today();
+  if (a && staleActive()) { const n = sum(a.exs, e => e.sets.filter(s => s.done).length);
+    return `<div class="card hero live"><div class="lbl">Séance restée ouverte · ${shortDate(a.k)}</div><h3>${esc(a.name)}</h3><p class="sm" style="margin:-4px 0 14px;color:#fff;opacity:.92">${n ? `${plural(n, "série")} notée${n > 1 ? "s" : ""}. Termine-la : elle s'arrête à ta dernière série, pas maintenant.` : "Aucune série notée."}</p>
+      <div class="row" style="gap:8px">${n ? `<button class="cta" data-act="finish">${I.check} Terminer</button>` : ""}<button class="cta soft${n ? " sm" : ""}" data-act="go" data-t="gym">Reprendre</button></div><button class="cta sm" style="background:none;color:var(--mut);margin-top:6px" data-act="cancelWorkout">Abandonner la séance</button></div>`; }
   if (a) { const n = sum(a.exs, e => e.sets.filter(s => s.done).length), t = sum(a.exs, e => e.sets.length), after = a.edit || a.late;
     return `<div class="card hero live"><div class="lbl">${a.deload ? "Semaine allégée · " : ""}${after ? `${a.edit ? "Correction" : "Saisie"} en cours · ${shortDate(a.k)}` : `Séance en cours · <span id="elapsed2">${mmss((Date.now() - a.start) / 1000)}</span>`}</div><h3>${esc(a.name)}</h3><div class="chips"><span class="chip ghost">${n}/${t} séries</span></div><button class="cta" data-act="go" data-t="gym">${I.play} Reprendre</button></div>`; }
   const s = sessionFor(k); if (!s.pd) return "";
@@ -846,21 +905,54 @@ function mealInput(big) {
   <button class="send" data-act="mealSubmit" aria-label="Ajouter">${busy ? '<span class="spin"></span>' : I.send}</button></div>
   ${p ? `<div class="hint wtx">${I.clock}Va sur le ${longDate(cur()).toLowerCase()}. Donne l'heure si tu l'as (« à 13 h »).</div>` : big ? `<div class="hint">${ai ? I.spark : I.mic}${ai ? (Host.sample.api ? `${AI_NAME} analyse ce que tu écris ou dictes (micro du clavier).` : "Claude analyse ce que tu écris, avec ton abonnement.") : "Touche le micro du clavier pour dicter. Analyse sur le téléphone."}</div>` : ""}`;
 }
+// Ta journée en un coup d'œil : 3 anneaux (calories, protéines, pas de la montre ou habitudes), le score au centre,
+// et ce qui rapporte le plus de points pour valider la journée, en un toucher.
+function dayHero(k) {
+  const p = k !== today(), sc = dayScore(k), m = sc.m, dp = sc.dp, r = garOn() ? gDay(k) : null, left = dp.kcal - m.kcal, leftP = dp.p - m.protein;
+  const st = r?.st != null ? { v: r.st, g: r.sg || 10000 } : null;
+  const R = [{ id: "kcal", p: m.kcal / dp.kcal, c: COL.kcal }, { id: "prot", p: m.protein / dp.p, c: COL.prot }, st ? { id: "steps", p: st.v / st.g, c: COL.steps } : { id: "hab", p: sc.hn ? sc.hd / sc.hn : 0, c: COL.hab }];
+  const row = (id, l, v, ok, a) => `<button ${a}><i style="background:${COL[id][0]}"></i><span class="l">${l}${ok ? I.check : ""}</span><span class="v">${v}</span></button>`;
+  const leg = row("kcal", "Calories", `${int(m.kcal)}<small> / ${int(dp.kcal)}</small>`, sc.kcalOk, 'data-act="go" data-t="food"')
+    + row("prot", "Protéines", `${int(m.protein)}<small> / ${int(dp.p)} g</small>`, sc.protOk, 'data-act="go" data-t="food"')
+    + (st ? row("steps", "Pas", `${int(st.v)}<small> / ${int(st.g)}</small>`, st.v >= st.g, 'data-act="jump" data-id="garToday"')
+      : row("hab", "Habitudes", `${sc.hd}<small> / ${sc.hn}</small>`, sc.hn && sc.hd === sc.hn, 'data-act="jump" data-id="habits"'));
+  const pP = leftP > 0 ? ` et <b>${int(leftP)} g</b> de protéines` : "";
+  const rest = !sc.logged ? (p ? "Rien de noté ce jour-là." : `<b>${int(dp.kcal)} kcal</b> et <b>${int(dp.p)} g</b> de protéines au programme`)
+    : left > 0 ? `${p ? "Il restait" : "Reste"} <b>${int(left)} kcal</b>${pP}` : -left <= dp.kcal * .1 ? `Calories atteintes${pP}` : `<span style="color:var(--warn)">${int(-left)} kcal au-dessus du plan</span>${pP}`;
+  let todo;
+  if (sc.total >= 70) todo = `<div class="todo ok">${I.check}${p ? "Journée validée" : `Journée validée${streak().n > 1 ? ` · ${streak().n} jours de série` : ""}`}</div>`;
+  else if (p) todo = `<div class="todo"><span class="tl" style="margin:0">Il manquait ${70 - sc.total} points pour valider cette journée.</span></div>`;
+  else { const g = [];
+    if (sc.pl && !peek(k).workout) g.push([40, "Séance", 'data-act="go" data-t="gym"']);
+    if (!sc.logged) g.push([45, "Noter tes repas", 'data-act="go" data-t="food"']);
+    else { if (sc.prot < 20) g.push([20 - sc.prot, "Protéines", 'data-act="go" data-t="food"']); if (sc.kcal < 25 && left > 0) g.push([25 - sc.kcal, "Calories", 'data-act="go" data-t="food"']); }
+    if (sc.hab < 15) g.push([15 - sc.hab, "Habitudes", 'data-act="jump" data-id="habits"']);
+    todo = `<div class="todo"><span class="tl">Encore ${70 - sc.total} points pour valider ta journée</span>${g.sort((a, b) => b[0] - a[0]).slice(0, 3).map(([n, l, a]) => `<button class="pill" ${a}>${l} <b>+${n}</b></button>`).join("")}</div>`; }
+  return `<div class="card dayh" id="dayHero"><div class="rw"><button class="rbtn" data-act="bilan" data-b="d" aria-label="Score ${p ? "de ce jour" : "du jour"} : ${sc.total} sur 100. Voir le détail">${rings(R, 136, 11, 3, `<span class="num">${sc.total}</span><small>score</small>`)}</button>
+    <div class="leg">${leg}<div class="rest">${rest}</div></div></div>${todo}</div>`;
+}
+// Le prochain repas du plan, et ceux déjà passés pas encore cochés : un toucher sur « Mangé », sans changer d'onglet.
+function nextMealCard(k) {
+  if (k !== today()) return "";
+  const dp = dayPlan(k), d = peek(k), now = nowMin(), left = dp.kcal - macros(d.meals).kcal, eaten = id => d.meals.some(z => z.planId === id);
+  const x = left > 0 ? dp.meals.find(y => !eaten(y.id) && hm(y.time) + 90 >= now) : null, missed = left > 300 ? dp.meals.filter(y => !eaten(y.id) && hm(y.time) + 90 < now) : [];
+  if (!x && !missed.length) return "";
+  return `<div class="card tight nextm">${x ? `<div class="row" style="gap:12px"><span class="ic2">${I.clock}</span><div class="grow"><div class="lbl">Prochain repas · ${hmTxt(x.time)}</div><div class="b">${esc(x.slot)} <span class="num mut" style="font-size:15px;font-weight:600">· ${int(x.kcal)} kcal · ${fmt(x.p, 0)} g P</span></div></div><button class="btn main" data-act="eatPlan" data-id="${x.id}">${I.check} Mangé</button></div>
+    <div class="items">${esc(x.items)}${x.adj ? `<br><b style="color:var(--info)">${x.adj.map(esc).join(" · ")}</b>` : ""}</div>` : ""}
+    ${missed.length ? `<div class="${x ? "todo" : "row"}" style="${x ? "" : "flex-wrap:wrap;gap:6px"}"><span class="tl" style="width:100%;font-size:12.5px;font-weight:700;color:var(--mut)">Déjà mangé ? Coche :</span>${missed.map(y => `<button class="pill" data-act="eatPlan" data-id="${y.id}">${small(I.check, 14)}${esc(y.slot)} · ${hmTxt(y.time)}</button>`).join("")}</div>` : ""}</div>`;
+}
 function viewToday() {
-  const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal;
-  const tips = foodTips(k), rem = p ? [] : PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
+  const k = cur(), p = past(), d = peek(k), tips = foodTips(k).filter(t => p || !["next", "missed", "prot"].includes(t.id)), rem = p ? [] : PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
   const adv = S.ui.advice?.k === k ? S.ui.advice.t : "";
-  return header(p ? "Correction" : "Aujourd'hui", p ? "Jour passé" : PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + (p ? "" : installCard()) + dayBar(k) + weekStrip(k) + sessionHero(k) + garTodayCard(k) + progressCard() + (p ? "" : backupCard()) + `
+  return header(p ? "Correction" : greet(), p ? "Jour passé" : PLAN.owner ? esc(PLAN.owner) : "Aujourd'hui", phaseChip(k) + (p ? "" : levelChip()), p ? "" : streakPill()) + fullCard() + (p ? "" : installCard()) + dayBar(k, true) + sessionHero(k) + dayHero(k) + (p ? "" : backupCard()) + `
   ${Host.note ? note("warn", esc(Host.note)) + '<div style="height:12px"></div>' : ""}
-  <button class="card tap" data-act="go" data-t="food" style="text-align:left">
-    <div class="row" style="gap:18px;align-items:center">${kcalRing(m.kcal / dp.kcal, 112, 12, `<span class="num" style="font-size:30px">${int(Math.abs(left))}</span><span class="xs mut b" style="margin-top:3px">${left >= 0 ? "kcal restantes" : "kcal en trop"}</span>`)}
-    <div class="grow">${macroRow("Protéines", m.protein, dp.p, "var(--p)")}${macroRow("Glucides", m.carbs, dp.c, "var(--c)")}${macroRow("Lipides", m.fat, dp.f, "var(--f)")}</div></div>
-  </button>
+  ${nextMealCard(k)}
   ${adv ? note("ai", esc(adv)) : ""}${tips.slice(0, 2).map(t => note(t.k, t.t)).join("")}
   <div style="height:12px"></div>${Host.sample?.api ? coachCard(k) : mealInput(false)}
+  ${garTodayCard(k)}
   ${d.acts?.length ? `<h2>Activité <small>${[sum(d.acts, a => a.min) ? int(sum(d.acts, a => a.min)) + " min" : "", sum(d.acts, a => a.steps) ? int(sum(d.acts, a => a.steps)) + " pas" : ""].filter(Boolean).join(" · ")}</small></h2><div class="list">${d.acts.slice().sort((a, b) => tOrd(a.time || "23:59") - tOrd(b.time || "23:59")).map(a => `<div class="item"><span class="grow"><span class="b">${esc(a.label || KINDS[a.kind] || "Activité")}</span><span class="sm mut" style="display:block">${esc([a.time, a.min ? a.min + " min" : "", a.km ? fmt(a.km) + " km" : "", a.steps ? int(a.steps) + " pas" : "", a.kcal ? int(a.kcal) + " kcal" : ""].filter(Boolean).join(" · "))}</span></span><button class="round sm" data-act="delAct" data-id="${a.id}" aria-label="Supprimer">×</button></div>`).join("")}</div>` : ""}
-  <h2>Tes habitudes <small>${hs.filter(h => habitDone(h, k)).length}/${hs.length}</small></h2>
-  <div class="tiles">${hs.map(h => `<button class="tile ${habitDone(h, k) ? "on" : ""}" data-act="habit" data-id="${h.id}"><span class="ic">${habitDone(h, k) ? I.check : I[h.icon] || I.check}</span>${nb(h.label)}</button>`).join("")}</div>
+  <h2 id="habits">Tes habitudes <small>${hs.filter(h => habitDone(h, k)).length}/${hs.length}</small></h2>
+  <div class="tiles ${hs.length === 2 || hs.length === 4 ? "c2" : ""}">${hs.map(h => `<button class="tile ${habitDone(h, k) ? "on" : ""}" data-act="habit" data-id="${h.id}" aria-pressed="${habitDone(h, k)}"><span class="ic">${habitDone(h, k) ? I.check : I[h.icon] || I.check}</span>${nb(h.label)}</button>`).join("")}</div>
   ${rem.length ? `<h2>Rappels</h2>${rem.map(r => note("info", esc(r.text), /photo/i.test(r.text) ? I.camera : I.bell)).join("")}` : ""}
   ${Host.sample && !p && !Host.sample.api ? `<div style="height:16px"></div><button class="cta soft" data-act="askCoach">${I.spark} Demander au coach</button>` : ""}`;
 }
@@ -875,11 +967,15 @@ function backupDue() {
   if (S.ui.backupSnooze && diffDays(S.ui.backupSnooze, today()) < 3) return false;
   return !S.ui.lastBackup || diffDays(S.ui.lastBackup, today()) >= 7;
 }
+// Le téléphone refuse d'enregistrer : la carte reste tant que ça dure, sur tous les jours.
+const fullCard = () => LS.full && Host.kind !== "claude" ? `<div class="card tight bk" style="border-color:#FF6B6B55"><div class="row" style="gap:12px;align-items:flex-start"><span class="ic2" style="color:#FF6B6B">${I.warn}</span><div class="grow"><div class="b">Mémoire du téléphone pleine</div>
+    <div class="xs mut" style="margin-top:3px;line-height:1.4">Tes derniers ajouts ne sont pas enregistrés. Sauvegarde tout de suite, puis libère de la place sur l'iPhone (Réglages › Général › Stockage).</div></div></div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="cta acc sm" data-act="export">Sauvegarder maintenant</button></div></div>` : "";
 function backupCard() {
-  if (!backupDue()) return "";
+  if (LS.full || !backupDue()) return "";
   const last = S.ui.lastBackup, n = allKeys().length; if (S.photos.length) prepPhotos();
-  return `<div class="card tight"><div class="lbl" style="color:var(--warn)">${I.lock.replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px;margin-right:6px"')}${last ? `Dernière sauvegarde il y a ${plural(diffDays(last, today()), "jour")}` : "Ta progression n'est sauvegardée nulle part"}</div>
-    <div class="sm" style="margin-top:6px">${plural(n, "jour")} de séances, charges, repas et pesées vivent seulement sur ce téléphone. Icône supprimée ou iPhone changé : tout part. Range une copie dans Fichiers, sur iCloud Drive.${S.photos.length ? " Tes photos : enregistre-les dans Photos." : ""}</div>
+  return `<div class="card tight bk"><div class="row" style="gap:12px;align-items:flex-start"><span class="ic2">${I.lock}</span><div class="grow"><div class="b">${last ? `Dernière sauvegarde il y a ${plural(diffDays(last, today()), "jour")}` : "Ta progression n'est sauvegardée nulle part"}</div>
+    <div class="xs mut" style="margin-top:3px;line-height:1.4">${plural(n, "jour")} de séances, repas et pesées vivent seulement sur ce téléphone. Range une copie dans Fichiers, sur iCloud Drive.${S.photos.length ? " Tes photos : dans Photos." : ""}</div></div></div>
     <div class="row" style="gap:8px;margin-top:12px"><button class="cta acc sm" data-act="export">Sauvegarder</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}<button class="cta soft sm" data-act="backupLater">Plus tard</button></div></div>`;
 }
 // Accueil : une seule entrée pour tout raconter au coach ; il remplit repas, séance, marche, habitudes et pesée.
@@ -907,7 +1003,7 @@ function viewLive() {
   const vol = sum(a.exs, e => volOf(e.sets.filter(s => s.done).map(s => ({ ...s, ex: e.name }))));
   const pd = progDays().find(d => d.id === a.dayId) || { finish: [], warmup: "" };
   const fins = (pd.finish || []).map(id => ({ id, ...PLAN.program.finishers[id] })).filter(f => f.label);
-  return `<div class="live-head"><div class="row"><div class="grow"><div class="t">${esc(a.name)}</div><div class="row" style="gap:10px;margin-top:4px">${after ? `<span class="chip warn">${a.edit ? "Correction" : "Saisie"} · ${shortDate(a.k)}</span>` : `<span class="timer" id="elapsed">${mmss((Date.now() - a.start) / 1000)}</span>`}<span class="sm mut">${done}/${tot} séries · ${int(vol)} kg</span></div></div>
+  return `${staleActive() ? note("warn", `<b>Séance restée ouverte</b> depuis ${a.k < today() ? shortDate(a.k) : "un moment"}. Touche Terminer : la durée s'arrête à ta dernière série.`) + '<div style="height:10px"></div>' : ""}<div class="live-head"><div class="row"><div class="grow"><div class="t">${esc(a.name)}</div><div class="row" style="gap:10px;margin-top:4px">${after ? `<span class="chip warn">${a.edit ? "Correction" : "Saisie"} · ${shortDate(a.k)}</span>` : `<span class="timer" id="elapsed">${mmss((Date.now() - a.start) / 1000)}</span>`}<span class="sm mut">${done}/${tot} séries · ${int(vol)} kg</span></div></div>
     <button class="cta acc sm" style="width:auto;padding:0 18px" data-act="finish">${after ? "Enregistrer" : "Terminer"}</button></div>${bar(done / tot, GRAD)}</div>
   ${pd.warmup ? `<div class="card tight"><button class="check ${a.warm ? "on" : ""}" data-act="warm"><span class="box">${I.check}</span><span class="grow"><span class="b ct">Échauffement</span><span class="sm mut" style="display:block">${esc(pd.warmup)}</span></span></button></div>` : ""}
   ${a.exs.map((e, ei) => exCard(e, ei, ei === ci)).join("")}
@@ -942,11 +1038,11 @@ function restHTML() {
 }
 function viewFood() {
   const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal, now = p ? -1e4 : nowMin();
-  const mode = S.ui.kcal || "left", tips = foodTips(k);
+  const mode = S.ui.kcal || "left", tips = foodTips(k).filter(t => t.id !== "next"); // le plan du jour, juste en dessous, montre déjà le prochain repas
   const eatenBy = id => d.meals.find(x => x.planId === id);
   const nextId = p ? null : dp.meals.find(x => !eatenBy(x.id) && hm(x.time) + 90 >= now)?.id;
   const cheat = PLAN.nutrition.cheat;
-  return header(esc(dp.name), "Repas", phaseChip(k)) + dayBar(k) + (refeedOn(k) ? note("info", `Semaine de récupération : journée à ${int(dp.kcal)} kcal jusqu'au ${shortDate(S.refeed.to)}.`) + '<div style="height:12px"></div>' : "") + `
+  return header(esc(dp.name), "Repas", phaseChip(k)) + dayBar(k) + (refeedOn(k) ? note("info", `Semaine de récupération : journée à ${int(dp.kcal)} kcal jusqu'au ${shortDate(rangeAt(S.refeed, S.refeeds, k).to)}.`) + '<div style="height:12px"></div>' : "") + `
   <div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="bignum" style="${left < 0 && mode === "left" ? "color:var(--warn)" : ""}">${int(mode === "left" ? Math.abs(left) : m.kcal)}</div><div class="lbl" style="margin-top:6px">${mode === "left" ? (left >= 0 ? `kcal restantes sur ${int(dp.kcal)}` : "kcal au-dessus du plan") : `kcal mangées sur ${int(dp.kcal)}`}</div></div>
     <div class="seg"><button class="${mode === "left" ? "on" : ""}" data-act="kcalMode" data-m="left">Reste</button><button class="${mode === "eaten" ? "on" : ""}" data-act="kcalMode" data-m="eaten">Mangé</button></div></div>
     <div style="margin-top:16px">${bar(m.kcal / dp.kcal, GRAD)}</div>
@@ -977,7 +1073,14 @@ function viewTrack() {
   const weeks = Array.from({ length: 8 }, (_, i) => { const mon = addDays(k, -((dOf(k).getDay() + 6) % 7) - 7 * (7 - i)); let v = 0, n = 0; for (let j = 0; j < 7; j++) { const dd = peek(addDays(mon, j)); v += sum(dd.sets, s => s.reps * s.kg); if (dd.workout) n++; } return { mon, v, n }; });
   const tw = weeks[7], rule = A.rule, canApply = rule && rule.kcal && !S.adjust.some(x => x.text === rule.do && diffDays(x.d, k) < 7);
   const tgt = weightTarget();
-  return header(esc(PLAN.title || "Suivi"), "Suivi") + bilansCard() + `
+  const secs = [["bil", "Bilans"], ["corps", "Corps"], ["force", "Force"]].concat(garOn() && Object.keys(S.gar?.d || {}).length ? [["montre", "Montre"]] : []);
+  const sec = secs.some(x => x[0] === S.ui.sec) ? S.ui.sec : "bil";
+  const nav = `<div class="sec"><div class="seg" role="tablist">${secs.map(([id, l]) => `<button class="${id === sec ? "on" : ""}" data-act="sec" data-s="${id}" role="tab" aria-selected="${id === sec}">${l}</button>`).join("")}</div></div>`;
+  let out;
+  if (sec === "bil") out = bilansCard() + `
+  ${(PLAN.tracking.goals || []).map(g => `<div class="card"><div class="row" style="margin-bottom:6px"><span class="grow" style="font:800 22px var(--fd)">${esc(g.title)}</span><span class="chip">${diffDays(k, g.date) >= 0 ? `J-${diffDays(k, g.date)}` : "passé"}</span></div>${g.items.map(it => { const st = goalStatus(it); return `<div class="goal ${st.ok ? "ok" : ""}"><span class="gi">${I.check}</span><div class="grow"><div class="b sm">${esc(it.label)}</div><div class="xs mut">${esc(st.txt)}</div></div></div>`; }).join("")}</div>`).join("")}
+  ${badgesCard()}`;
+  else if (sec === "corps") out = `
   ${phs.length > 1 ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Phase en cours</div><div class="b" style="font-size:19px">${esc(A.ph.name)}</div></div>${phaseChip(k)}</div>
     <div class="phases">${phs.map(p => { const len = diffDays(p.from, p.to) + 1, done = Math.min(1, Math.max(0, (diffDays(p.from, k) + 1) / len)); return `<div style="flex:${len}"><i style="transform:scaleX(${done})"></i></div>`; }).join("")}</div>
     <div class="phl">${phs.map(p => `<span>${esc(p.name)}<br><span class="mut2">${shortDate(p.from)}</span></span>`).join("")}</div>
@@ -989,19 +1092,20 @@ function viewTrack() {
     <p class="xs mut" style="margin-top:8px">${esc(PLAN.tracking.weigh)}</p>
     ${ws.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une pesée, en ajouter une oubliée +</summary><div class="list" style="margin-top:8px">${ws.slice(-14).reverse().map(w => `<button class="log" data-act="editWeight" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span>${w.src === "garmin" ? '<span class="xs mut">balance Garmin</span>' : ""}<span class="num" style="font-size:17px">${fmt(w.kg)} kg</span></button>`).join("")}</div><button class="btn" style="margin-top:8px" data-act="weight" data-today="1" data-other="1">${I.plus} Pesée d'un autre jour</button></details>` : ""}</div>
   ${adaptCard()}
-  ${garTrackCard()}
   ${rule ? `<div class="card"><div class="lbl" style="margin-bottom:8px">Ce que tu fais cette semaine</div>${note(rule.kcal ? "warn" : rule.wait ? "info" : "ok", esc(rule.do))}${canApply ? `<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">Appliquer au plan</button>` : ""}
     ${S.adjust.filter(x => x.phase === A.ph.id && !x.end).map(x => `<div class="row" style="margin-top:10px"><span class="sm grow">Actif depuis le ${shortDate(x.d)} : ${esc(x.text)}</span><button class="btn" data-act="rmAdj" data-id="${x.id}">Retirer</button></div>`).join("")}
     ${(PLAN.tracking.manual || []).length ? `<details style="margin-top:12px"><summary class="sm b mut">Autres signaux à surveiller +</summary>${PLAN.tracking.manual.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</details>` : ""}</div>` : ""}
   ${PLAN.tracking.waist ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Tour de taille</div><div class="num" style="font-size:34px">${lw ? fmt(lw.cm) : "—"}<span class="sm mut b"> cm</span></div><div class="sm mut">${lw && pw ? `${lw.cm <= pw.cm ? "−" : "+"}${fmt(Math.abs(lw.cm - pw.cm))} cm depuis le ${shortDate(pw.d)}` : esc(PLAN.tracking.waist)}</div></div><button class="btn" data-act="waist" data-today="1">${I.plus} Mesure</button></div>
     ${wl.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une mesure +</summary><div class="list" style="margin-top:8px">${wl.slice(-8).reverse().map(w => `<button class="log" data-act="editWaist" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span><span class="num" style="font-size:17px">${fmt(w.cm)} cm</span></button>`).join("")}</div></details>` : ""}</div>` : ""}
   ${photosCard()}
-  ${(PLAN.tracking.goals || []).map(g => `<div class="card"><div class="row" style="margin-bottom:6px"><span class="grow" style="font:800 22px var(--fd)">${esc(g.title)}</span><span class="chip">${diffDays(k, g.date) >= 0 ? `J-${diffDays(k, g.date)}` : "passé"}</span></div>${g.items.map(it => { const st = goalStatus(it); return `<div class="goal ${st.ok ? "ok" : ""}"><span class="gi">${I.check}</span><div class="grow"><div class="b sm">${esc(it.label)}</div><div class="xs mut">${esc(st.txt)}</div></div></div>`; }).join("")}</div>`).join("")}
+`;
+  else if (sec === "force") out = `
   <div class="kpis"><div class="card"><div class="num">${tw.n}</div><div class="lbl">séances cette semaine</div></div><div class="card"><div class="num">${fmt(tw.v / 1000)}<span class="sm mut"> t</span></div><div class="lbl">soulevées</div></div><div class="card"><div class="num">${names.length}</div><div class="lbl">exercices suivis</div></div></div>
   <div class="card"><div class="b" style="margin-bottom:12px">Charge par exercice</div>${names.length ? `<select class="sel" data-change="statEx" aria-label="Exercice">${names.map(x => `<option ${x === statEx ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>${lineChart(exPts, { color: "#9AA8FF" })}` : `<div class="empty">Ta première séance remplira ce graphique.</div>`}</div>
-  <div class="card"><div class="b" style="margin-bottom:12px">Volume par semaine</div>${bars(weeks.map(w => w.v), weeks.map(w => String(dOf(w.mon).getDate())), "#FF5A36")}</div>
-  <h2>Records <small>${names.length || ""}</small></h2>${recordsHTML(names)}
-  ${badgesCard()}`;
+  <div class="card"><div class="b" style="margin-bottom:12px">Volume par semaine</div>${bars(weeks.map(w => w.v), weeks.map(w => String(dOf(w.mon).getDate())), "#FF5A36", { dim: "#3A3F4B" })}</div>
+  <h2>Records <small>${names.length || ""}</small></h2>${recordsHTML(names)}`;
+  else out = garTrackCard();
+  return header(esc(PLAN.title || "Suivi"), "Suivi") + nav + out;
 }
 function recordsHTML(names) {
   if (!names.length) return `<div class="list"><div class="empty">Tes records apparaîtront ici.</div></div>`;
@@ -1034,9 +1138,9 @@ function viewLock() {
 }
 
 /* ================= Feuilles ================= */
-function sheet(html) { document.getElementById("sheetBody").innerHTML = html; document.getElementById("sheet").classList.add("show"); document.getElementById("sheetBg").classList.add("show"); }
+function sheet(html) { document.getElementById("sheetBody").innerHTML = html; const sh = document.getElementById("sheet"); sh.setAttribute("aria-label", sh.querySelector("h3")?.textContent || "Fenêtre"); sh.classList.add("show"); document.getElementById("sheetBg").classList.add("show"); }
 function closeSheet() { document.getElementById("sheet").classList.remove("show"); document.getElementById("sheetBg").classList.remove("show"); pad0 = null; }
-const field = (id, label, v = "", mode = "decimal", ph = "") => `<div class="field"><span>${label}</span><input id="${id}" inputmode="${mode}" value="${esc(v ?? "")}" placeholder="${esc(ph)}"></div>`;
+const field = (id, label, v = "", mode = "decimal", ph = "") => `<div class="field"><span>${label}</span><input id="${id}" aria-label="${esc(String(label).replace(/<[^>]+>/g, ""))}" inputmode="${mode}" value="${esc(v ?? "")}" placeholder="${esc(ph)}"></div>`;
 const val = id => document.getElementById(id)?.value ?? "";
 const num = id => parseFloat(String(val(id)).replace(",", "."));
 function mealSheet(m, isNew) {
@@ -1076,7 +1180,7 @@ function settingsSheet() {
   if (S.photos.length) prepPhotos();
   sheet(`<h3>Réglages</h3>
   <div class="card tight"><div class="lbl">Programme</div><div class="b" style="margin-top:2px">${esc(PLAN.title || PLAN.program.name)}</div><div class="sm mut">${planSrc === "demo" ? "Démo. Déverrouille ton programme avec ton code." : planSrc === "file" ? "Servi en privé dans Claude." : "Déchiffré et gardé sur ce téléphone."}</div></div>
-  <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : `Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. ${S.ui.lastBackup ? `Dernière sauvegarde : ${S.ui.lastBackup === today() ? "aujourd'hui" : `il y a ${plural(diffDays(S.ui.lastBackup, today()), "jour")}`}.` : "<b>Jamais sauvegardées.</b>"} Les photos restent hors du fichier : « Mes photos » les met dans l'app Photos.`}</div></div>
+  <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : `Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. ${S.ui.lastBackup ? `Dernière sauvegarde : ${S.ui.lastBackup === today() ? "aujourd'hui" : `il y a ${plural(diffDays(S.ui.lastBackup, today()), "jour")}`}.` : "<b>Jamais sauvegardées.</b>"} Les photos restent hors du fichier : « Mes photos » les met dans l'app Photos.${(() => { const n = [KEY, CHATK, MEMK].reduce((a, k) => a + (LS.get(k) || "").length, 0); return n > 1e6 ? ` Place occupée : ${fmt(round2(n / 1e6))} Mo sur 5 environ.` : ""; })()}`}</div></div>
   ${Host.kind === "claude" ? `<div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : "En attente de ton accord : il sera demandé à la première analyse."}</div></div>` : aiCard() + garSetCard()}
   ${hasEnc ? `<button class="cta ${planSrc === "demo" ? "acc" : "soft"} sm" data-act="relock">${I.lock} ${planSrc === "demo" ? "Entrer mon code" : "Recharger mon programme"}</button><div style="height:8px"></div>` : ""}
   ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}</div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
@@ -1232,7 +1336,6 @@ async function submitMeal(textArg, localOnly = false) {
   const time = res.time || (k !== today() ? pastTime(k) : nowHM());
   act(`${plural(res.items.length, "aliment ajouté", "aliments ajoutés")} · ${int(sum(res.items, i => i.kcal))} kcal${k !== today() ? " · " + shortDate(k) : ""}`, () => {
     res.items.forEach(i => day(k).meals.push({ id: uid(), ...i, ecart: i.ecart || res.ecart || false, time, src: res.ai ? "claude" : "local" }));
-    if (res.items.some(i => /creatine/.test(i.food || ""))) day(k).checks.creatine = true;
     if (res.advice) S.ui.advice = { k, t: res.advice };
   });
   if (res.advice) setTimeout(() => sheet(`<h3>Noté</h3>${note("ai", esc(res.advice))}<div style="height:12px"></div><button class="cta sm" data-act="closeSheet">OK</button>`), 250);
@@ -1535,7 +1638,7 @@ const COACH_RUN = {
   log_body(x, R) {
     const k = vDay(x.day), w = given(x.weight_kg) ? vNum(x.weight_kg, 25, 300, "weight_kg") : null, c = given(x.waist_cm) ? vNum(x.waist_cm, 40, 200, "waist_cm") : null;
     if (w == null && c == null) throw tErr("Rien à noter : donne weight_kg ou waist_cm.");
-    if (w != null) { R.ops.push({ t: "weight", k, val: w, prev: S.weights.find(z => z.d === k)?.kg ?? null }); S.weights = S.weights.filter(z => z.d !== k); S.weights.push({ d: k, kg: w }); R.acts.push({ k, tab: "track", txt: `Pesée : ${fmt(w)} kg` }); }
+    if (w != null) { const pw = S.weights.find(z => z.d === k); R.ops.push({ t: "weight", k, val: w, prev: pw?.kg ?? null, prevSrc: pw?.src }); S.weights = S.weights.filter(z => z.d !== k); S.weights.push({ d: k, kg: w }); R.acts.push({ k, tab: "track", txt: `Pesée : ${fmt(w)} kg` }); }
     if (c != null) { R.ops.push({ t: "waist", k, val: c, prev: S.waist.find(z => z.d === k)?.cm ?? null }); S.waist = S.waist.filter(z => z.d !== k); S.waist.push({ d: k, cm: c }); R.acts.push({ k, tab: "track", txt: `Tour de taille : ${fmt(c)} cm` }); }
     return "Noté.";
   },
@@ -1572,7 +1675,7 @@ function undoOps(ops, dead = new Set()) {
       for (const n in o.next || {}) { if (o.next[n] == null) delete S.next[n]; else S.next[n] = o.next[n]; }
     }
     else if (o.t === "checks") for (const id in o.prev) { if (o.val && d.checks[id] !== o.val[id]) continue; if (o.prev[id] == null) delete d.checks[id]; else d.checks[id] = o.prev[id]; }
-    else if (o.t === "weight") { if (o.val != null && S.weights.find(w => w.d === o.k)?.kg !== o.val) continue; S.weights = S.weights.filter(w => w.d !== o.k); if (o.prev != null) S.weights.push({ d: o.k, kg: o.prev }); }
+    else if (o.t === "weight") { if (o.val != null && S.weights.find(w => w.d === o.k)?.kg !== o.val) continue; S.weights = S.weights.filter(w => w.d !== o.k); if (o.prev != null) S.weights.push({ d: o.k, kg: o.prev, ...(o.prevSrc ? { src: o.prevSrc } : {}) }); }
     else if (o.t === "waist") { if (o.val != null && S.waist.find(w => w.d === o.k)?.cm !== o.val) continue; S.waist = S.waist.filter(w => w.d !== o.k); if (o.prev != null) S.waist.push({ d: o.k, cm: o.prev }); }
     else if (o.t === "mem") MEM = MEM.filter(m => m.id !== o.id);
     else if (o.t === "memDel") MEM.splice(Math.min(o.i, MEM.length), 0, o.item);
@@ -1762,6 +1865,7 @@ const gI = v => { const n = gP(v); return n == null ? null : Math.round(n); };
 const gClean = o => { for (const f in o) if (o[f] == null || o[f] === "") delete o[f]; return o; };
 // Horodatage GMT : nombre en ms, ou texte ISO (sans fuseau = UTC). Converti à l'heure du téléphone.
 function gTs(v) {
+  if (typeof v === "string" && /^\d{11,14}$/.test(v.trim())) v = +v; // « en ms » écrit en texte
   if (typeof v === "number") return v > 0 ? v : NaN;
   const m = typeof v === "string" && v.trim().match(/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?(?:\.\d+)?\s*(Z|[+-]\d\d:?\d\d)?$/i); if (!m) return NaN;
   let t = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
@@ -1769,7 +1873,7 @@ function gTs(v) {
   return t;
 }
 // Horodatage « local » de Garmin : l'heure locale écrite comme si c'était de l'UTC.
-const gLocHM = v => { if (typeof v === "number" && v > 0) { const d = new Date(v); return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); } const m = typeof v === "string" && v.trim().match(/^\d{4}-\d\d-\d\d[T ](\d\d):(\d\d)/); return m ? m[1] + ":" + m[2] : null; };
+const gLocHM = v => { if (typeof v === "string" && /^\d{11,14}$/.test(v.trim())) v = +v; if (typeof v === "number" && v > 0) { const d = new Date(v); return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); } const m = typeof v === "string" && v.trim().match(/^\d{4}-\d\d-\d\d[T ](\d\d):(\d\d)/); return m ? m[1] + ":" + m[2] : null; };
 const gHM = (gmt, loc) => { const t = gTs(gmt); return t > 0 ? hmOfTs(t) : gLocHM(loc); };
 const hDur = s => { const m = Math.round(s / 60); return `${Math.floor(m / 60)} h ${pad(m % 60)}`; };
 const GTY = { running: "Course", trail_running: "Trail", treadmill_running: "Course sur tapis", track_running: "Course sur piste", walking: "Marche", casual_walking: "Marche", speed_walking: "Marche rapide", hiking: "Randonnée",
@@ -1821,7 +1925,7 @@ function garMerge(j, from, to) {
     const seen = new Set();
     for (const a of j.acts) { const r = garActRec(a); if (r) { g.a[r.id] = r; seen.add(r.id); } }
     // Activité supprimée dans Garmin : retirée ici aussi (jours du milieu de la plage seulement, et liste complète).
-    if (j.acts.length < 50) for (const id in g.a) { const a = g.a[id]; if (a.cd > from && a.cd < to && !seen.has(id)) delete g.a[id]; }
+    if (j.acts.length < 100) for (const id in g.a) { const a = g.a[id]; if (a.cd > from && a.cd < to && !seen.has(id)) delete g.a[id]; }
   }
   // Pesées de sa balance Garmin : la première de la journée (celle du matin), jamais par-dessus une pesée notée à la main,
   // jamais réimportée si tu l'as effacée ou corrigée.
@@ -1849,8 +1953,12 @@ function garSync(force) {
   if (!c || Host.kind === "claude" || (!force && Date.now() < garNext)) return Promise.resolve(null);
   garP = (async () => {
     try {
-      const to = keyOf(new Date()), last = S.gar?.to, min = addDays(to, -27); // jours de Garmin = jours du calendrier
-      let from = last && last <= to ? addDays(last, -2) : min; if (from < min) from = min;
+      // Jours de Garmin = jours du calendrier. Chaque lecture (pas, sommeil, VFC, activités, pesées) a son propre repère :
+      // une lecture ratée est reprise à la synchro suivante. Et on relit toujours au moins 7 jours, car la montre envoie parfois
+      // plusieurs jours d'un coup, en retard.
+      const to = keyOf(new Date()), min = addDays(to, -27), tos = isObj(S.gar?.tos) ? S.gar.tos : {}, marks = Object.keys(GMISS).map(n => tos[n]);
+      let from = marks.every(m => typeof m === "string" && m <= to) ? addDays(marks.sort()[0], -2) : min;
+      if (from > addDays(to, -6)) from = addDays(to, -6); if (from < min) from = min;
       const tokOk = !!c.token && (+c.exp || 0) - Date.now() > 3600e3;
       const call = async withKey => {
         const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 30000);
@@ -1867,12 +1975,13 @@ function garSync(force) {
       const g = G0();
       if (r.st === 200 && r.j.ok) {
         jset(GARK, { key: c.key, token: typeof r.j.token === "string" ? r.j.token : "", exp: +r.j.exp || 0 });
-        const nw = garMerge(r.j, from, to);
-        Object.assign(g, { at: Date.now(), to, err: "", miss: Object.keys(isObj(r.j.errs) ? r.j.errs : {}).filter(x => GMISS[x]) });
+        const nw = garMerge(r.j, from, to), errs = isObj(r.j.errs) ? r.j.errs : {};
+        g.tos = { ...(isObj(g.tos) ? g.tos : {}) }; for (const n in GMISS) if (!(n in errs)) g.tos[n] = to;
+        Object.assign(g, { at: Date.now(), to, err: "", miss: Object.keys(errs).filter(x => GMISS[x]) });
         garNext = Date.now() + 3 * 60000; save();
         return { ok: true, nw };
       }
-      const err = r.st === 401 ? "key" : r.st === 429 ? "rate" : r.st === 0 ? "net" : "garmin";
+      const err = r.st === 401 && /^(key|token)$/.test(r.j.error) ? "key" : r.st === 429 ? "rate" : r.st === 0 ? "net" : "garmin";
       g.err = err; g.errAt = Date.now(); garNext = Date.now() + { key: 60, rate: 15, net: 2, garmin: 5 }[err] * 60000; save();
       return { ok: false, err };
     } catch (e) { return { ok: false, err: "garmin" }; }
@@ -1888,10 +1997,11 @@ function garAfter(res) {
 function garPaint() {
   memo = null;
   const ae = document.activeElement;
-  for (const [id, f] of [["garToday", () => garTodayCard(cur())], ["garTrack", garTrackCard], ["garCard", garSetCard]]) {
+  for (const [id, f] of [["garToday", () => garTodayCard(cur())], ["dayHero", () => dayHero(cur())], ["garTrack", garTrackCard], ["garCard", garSetCard]]) {
     const el = document.getElementById(id); if (!el || (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && el.contains(ae))) continue;
-    const tp = document.createElement("template"); tp.innerHTML = f().trim(); const n = tp.content.firstElementChild; if (n) el.replaceWith(n);
+    const tp = document.createElement("template"); tp.innerHTML = f().trim(); const n = tp.content.firstElementChild; if (n) { el.replaceWith(n); ringsGo(n); }
   }
+  celebrate();
 }
 function garErrTxt(e) {
   return { key: "Garmin refuse ta clé : elle a expiré ou a été supprimée. Crée-en une nouvelle et colle-la dans Réglages.", rate: "Garmin limite les lectures pour l'instant. Nouvel essai tout seul dans 15 minutes.",
@@ -1956,22 +2066,20 @@ function garTodayCard(k) {
   const err = g.err && !p && (g.err === "key" || !g.at || Date.now() - g.at > 6 * 3600e3) ? note("warn", garErrTxt(g.err)) : "";
   const head = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><div class="lbl">${p ? "Ta montre ce jour-là" : `Ta montre${r?.lt ? ` · à ${hmTxt(r.lt)}` : ""}`}</div>${p ? "" : garBtn()}</div>`;
   if (!r && !acts.length) return `<div class="card" id="garToday">${head}<div class="sm mut">${!g.at && !g.err ? "Première lecture de ta montre…" : p ? "Rien reçu de la montre ce jour-là." : "Rien reçu pour aujourd'hui. Ouvre l'app Garmin Connect : ta montre se synchronise, puis reviens ici."}</div>${err ? `<div style="height:10px"></div>${err}` : ""}</div>`;
-  const rb = garBase(k, "rhr"), sl = r?.sl, hv = r?.hv, rc = garRecovery(k), wi = garWeekIM(k);
-  const sub = [r?.sg ? `objectif ${int(r.sg)}` : "", r?.dm ? fmt(r.dm / 1000) + " km" : "", r?.fl ? plural(r.fl, "étage") : ""].filter(Boolean).join(" · ");
+  const rb = garBase(k, "rhr"), sl = r?.sl, hv = r?.hv, rc = garRecovery(k), wi = garWeekIM(k), adv = rc ? garAdvice(rc, k) : "";
+  // Les pas sont déjà dans l'anneau du jour : ici une ligne, puis le verdict de récup et les 6 chiffres de la nuit.
+  const sub = [r?.st != null ? `<b>${int(r.st)}</b> pas` : "", r?.sg ? `objectif ${int(r.sg)}` : "", r?.dm ? fmt(r.dm / 1000) + " km" : "", r?.fl ? plural(r.fl, "étage") : "", p ? "" : `<b>${wi.im}</b>/${wi.ig} min intensives cette semaine`].filter(Boolean).join(" · ");
   const cells = [
-    [sl?.s ? hDur(sl.s) : "—", sl?.sc ? `sommeil · score ${sl.sc}` : "sommeil"],
-    [!p && r?.bnow != null ? r.bnow : r?.bmax ?? "—", !p && r?.bnow != null ? `Body Battery${r.bmax != null ? ` · max ${r.bmax}` : ""}` : "Body Battery max"],
-    [r?.rhr ? `${r.rhr}<small> bpm</small>` : "—", r?.rhr && rb ? `FC repos · normale ${Math.round(rb)}` : "FC au repos"],
-    [hv?.n ? `${hv.n}<small> ms</small>` : "—", HRV_FR[hv?.s] ? `VFC · ${HRV_FR[hv.s]}` : "VFC de la nuit"],
-    [r?.sa != null ? r.sa : "—", STRESS_FR[r?.sq] ? `stress · ${STRESS_FR[r.sq]}` : "stress moyen"],
-    [r?.kt ? int(r.kt) : "—", r?.ka != null ? `kcal brûlées · ${int(r.ka)} actives` : "kcal brûlées"]];
+    [sl?.s ? hDur(sl.s) : "—", "Sommeil", sl?.sc ? `score ${sl.sc}` : ""],
+    [!p && r?.bnow != null ? r.bnow : r?.bmax ?? "—", "Body Battery", !p && r?.bnow != null ? (r.bmax != null ? `max ${r.bmax}` : "") : "max du jour"],
+    [r?.rhr ? `${r.rhr}<small> bpm</small>` : "—", "FC au repos", r?.rhr && rb ? `normale ${Math.round(rb)}` : ""],
+    [hv?.n ? `${hv.n}<small> ms</small>` : "—", "VFC de la nuit", HRV_FR[hv?.s] || ""],
+    [r?.sa != null ? r.sa : "—", "Stress moyen", STRESS_FR[r?.sq] || ""],
+    [r?.kt ? int(r.kt) : "—", "kcal brûlées", r?.ka != null ? `${int(r.ka)} actives` : ""]];
   return `<div class="card" id="garToday">${head}
-    <div class="num" style="font-size:44px;line-height:1">${r?.st != null ? int(r.st) : "—"}<span class="sm mut b"> pas</span></div>
-    ${sub ? `<div class="xs mut" style="margin-top:4px">${sub}</div>` : ""}
-    ${r?.st != null && r?.sg ? `<div style="margin-top:10px">${bar(r.st / r.sg, r.st >= r.sg ? "var(--ok)" : GRAD)}</div>` : ""}
-    <div class="xs mut" style="margin-top:8px">Minutes intensives cette semaine : <b style="color:var(--ink)">${wi.im}</b> / ${wi.ig}</div>
-    <div class="kgrid" style="margin-top:12px">${cells.map(([v, l]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div></div>`).join("")}</div>
-    ${rc ? `<div style="height:12px"></div>${note(rc.lvl === 2 ? "ok" : rc.lvl === 1 ? "info" : "warn", `<span><b>${RECT[rc.lvl]}</b>${rc.why.length ? ` · ${esc(rc.why.join(", "))}` : ""}${garAdvice(rc, k) ? `<br><span class="sm">${garAdvice(rc, k)}</span>` : ""}</span>`, I.watch)}` : ""}
+    ${rc ? `<div class="verd l${rc.lvl}"><i></i><div><b>${RECT[rc.lvl]}</b>${rc.why.length ? `<span class="sm"> · ${esc(rc.why.join(", "))}</span>` : ""}${adv ? `<div class="sm" style="color:var(--ink);opacity:.9;margin-top:3px">${adv}</div>` : ""}</div></div>` : ""}
+    ${sub ? `<div class="gsub">${sub}</div>` : ""}
+    <div class="kgrid">${cells.map(([v, l, x]) => `<div><div class="num">${v}</div><div class="xs mut" style="font-weight:600">${l}</div>${x ? `<div class="xs mut">${x}</div>` : ""}</div>`).join("")}</div>
     ${err ? `<div style="height:10px"></div>${err}` : ""}${garActsHTML(acts)}</div>`;
 }
 function garTrackCard() {
@@ -1979,15 +2087,15 @@ function garTrackCard() {
   const t = today(), y = addDays(t, -1), d = S.gar.d, days = Array.from({ length: 14 }, (_, i) => addDays(t, i - 13)), lab = days.map(k => String(dOf(k).getDate()));
   const st = garStat(addDays(y, -6), y, "st"), st0 = garStat(addDays(y, -13), addDays(y, -7), "st"), sl = garStat(addDays(t, -6), t, "sl"), sl0 = garStat(addDays(t, -13), addDays(t, -7), "sl");
   const rh = garStat(addDays(t, -6), t, "rhr"), rh0 = garStat(addDays(t, -13), addDays(t, -7), "rhr"), hv = garStat(addDays(t, -6), t, "hv"), hv0 = garStat(addDays(t, -13), addDays(t, -7), "hv");
-  const ka = garStat(addDays(y, -6), y, "ka"), wi = garWeekIM(t), bed = garBed(t);
+  const ka = garStat(addDays(y, -6), y, "ka"), wi = garWeekIM(t), bed = garBed(t), sg = days.map(k => d[k]?.sg).filter(Boolean).pop() || 10000;
   const dl = (a, b, f, up) => a.v != null && b.v != null && Math.abs(a.v - b.v) >= (f === "sl" ? 300 : f === "st" ? 100 : 1) ? `<div class="xs" style="color:${(a.v > b.v) === up ? "var(--ok)" : "var(--warn)"}">${a.v > b.v ? "+" : "−"}${f === "sl" ? Math.round(Math.abs(a.v - b.v) / 60) + " min" : int(Math.abs(a.v - b.v))}</div>` : "";
   const cells = [[st.v != null ? int(st.v) : "—", "pas / jour", dl(st, st0, "st", true)], [sl.v != null ? hDur(sl.v) : "—", "sommeil / nuit", dl(sl, sl0, "sl", true)], [rh.v != null ? `${Math.round(rh.v)}<small> bpm</small>` : "—", "FC au repos", dl(rh, rh0, "rhr", false)],
     [hv.v != null ? `${Math.round(hv.v)}<small> ms</small>` : "—", "VFC", dl(hv, hv0, "hv", true)], [ka.v != null ? int(ka.v) : "—", "kcal actives / jour", ""], [`${wi.im}<small>/${wi.ig}</small>`, "min intensives, semaine", ""]];
   const coucher = PLAN.habits.some(h => /coucher/i.test(h.label));
   return `<div class="card" id="garTrack"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div class="b">Montre · 7 derniers jours</div><span class="xs mut">écart vs 7 jours d'avant</span></div>
     <div class="kgrid" style="border-top:0;padding-top:0">${cells.map(([v, l, x]) => `<div><div class="num">${v}</div><div class="xs mut">${l}</div>${x}</div>`).join("")}</div>
-    <div class="lbl" style="margin:16px 0 6px">Pas · 14 jours</div>${bars(days.map(k => d[k]?.st || 0), lab, "#2FD08A")}
-    <div class="lbl" style="margin:14px 0 6px">Sommeil · 14 nuits</div>${bars(days.map(k => d[k]?.sl?.s ? round2(d[k].sl.s / 3600) : 0), lab, "#7DA2FF")}
+    <div class="lbl" style="margin:16px 0 6px">Pas · 14 jours <span style="font-weight:500">· pointillés : objectif ${int(sg)}</span></div>${bars(days.map(k => d[k]?.st || 0), lab, "#6AAE2A", { goal: sg })}
+    <div class="lbl" style="margin:14px 0 6px">Sommeil · 14 nuits <span style="font-weight:500">· pointillés : 7 h</span></div>${bars(days.map(k => d[k]?.sl?.s ? round2(d[k].sl.s / 3600) : 0), lab, "#9A84F5", { goal: 7 })}
     ${bed ? `<p class="xs mut" style="margin-top:8px">Coucher moyen ${hmTxt(bed.avg)}, écart moyen ${bed.dev} min sur ${bed.n} nuits. ${bed.dev <= 30 ? "Régulier : continue." : coucher ? "Ton plan veut un coucher fixe : vise moins de 30 min d'écart." : "Un coucher plus régulier aide la récup."}</p>` : ""}</div>`;
 }
 function garSetCard() {
@@ -2040,6 +2148,7 @@ const garWeekTxt = k => { const r = gDay(k); return r ? [r.st != null ? `${int(r
 /* ================= Actions ================= */
 const A = {
   go: d => go(d.t),
+  jump: d => { const el = document.getElementById(d.id); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" }); },
   garSetup: () => { settingsSheet(); setTimeout(() => document.getElementById("garCard")?.scrollIntoView({ block: "start", behavior: "smooth" }), 400); },
   garLater: () => { S.ui.garHide = true; save(); render(); toast("D'accord. Tu la brancheras dans Réglages quand tu veux."); },
   garSave: async () => {
@@ -2050,12 +2159,12 @@ const A = {
     const old = garCfg(); jset(GARK, { key: v }); if (S.gar) { S.gar.err = ""; save(); }
     const p = garSync(true); garPaint(); const r = await p;
     if (r?.ok) { S.ui.garHide = false; save(); render(); toast(`Montre branchée : ${plural(Object.keys(S.gar?.d || {}).length, "jour reçu", "jours reçus")}.`); }
-    else if (r?.err === "key") { if (old) jset(GARK, old); else { try { localStorage.removeItem(GARK); } catch (e) {} if (S.gar && !S.gar.at) delete S.gar; save(); } garPaint(); toast("Garmin refuse cette clé. Recopie-la en entier, ou crée-en une nouvelle."); }
+    else if (r?.err === "key") { if (old) jset(GARK, old); else { try { localStorage.removeItem(GARK); } catch (e) {} if (S.gar && !S.gar.at) S.gar = { w: Array.isArray(S.gar.w) ? S.gar.w : [] }; save(); } garPaint(); toast("Garmin refuse cette clé. Recopie-la en entier, ou crée-en une nouvelle."); }
     else if (r) toast(`Clé gardée. ${garErrTxt(r.err)}`);
   },
   garSync: async () => { if (!garCfg()) return; const p = garSync(true); garPaint(); const r = await p; if (r?.ok) toast(r.nw ? `Montre à jour · ${plural(r.nw, "pesée importée", "pesées importées")}` : "Montre à jour"); else if (r && !r.gone) toast(garErrTxt(r.err)); },
   garDel: () => sheet(`<h3>Retirer la montre ?</h3><p class="mut" style="margin:-4px 2px 14px">La clé est effacée de ce téléphone et les données de la montre quittent l'app. Tes pesées restent. Pour couper aussi côté Garmin, supprime la clé dans Garmin Connect.</p><button class="cta acc sm" data-act="garDelOk">Retirer la montre</button><div style="height:8px"></div><button class="cta soft sm" data-act="settings">Annuler</button>`),
-  garDelOk: () => { try { localStorage.removeItem(GARK); } catch (e) {} delete S.gar; garNext = 0; undoSnap = null; save(); render(); settingsSheet(); toast("Montre retirée."); },
+  garDelOk: () => { try { localStorage.removeItem(GARK); } catch (e) {} S.gar = { w: Array.isArray(S.gar?.w) ? S.gar.w : [] }; /* garde la liste des pesées effacées : jamais réimportées */ garNext = 0; undoSnap = null; save(); render(); settingsSheet(); toast("Montre retirée."); },
   settings: () => settingsSheet(),
   closeSheet: () => closeSheet(),
   start: d => { if (S.active) { go("gym"); return; } const k = cur(); if (peek(k).workout) { toast(past() ? "Séance déjà notée ce jour-là : touche Corriger." : "Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
@@ -2073,7 +2182,8 @@ const A = {
   doDeload: d => { closeSheet(); archive("deloads", S.deload, addDays(today(), -1)); S.deload = { from: today(), to: addDays(today(), 6) }; save(); startWorkout(d.id, "vide"); },
   startPlain: d => { closeSheet(); startWorkout(d.id, "vide"); },
   startLate: d => { closeSheet(); startWorkout(d.id, "ok", true); },
-  bilan: d => { S.ui.bil = d.b; S.ui.boff = 0; save(); if (d.go || tab !== "track") { closeSheet(); go("track"); } else render(); },
+  sec: d => { S.ui.sec = d.s; save(); render(); scrollTo(0, 0); },
+  bilan: d => { S.ui.bil = d.b; S.ui.boff = 0; S.ui.sec = "bil"; save(); if (d.go || tab !== "track") { closeSheet(); go("track"); } else render(); },
   bilNav: d => { S.ui.boff = Math.max(0, (S.ui.boff || 0) + +d.n); save(); render(); },
   refeedAsk: () => { const r = refeedRule(); sheet(`<h3>${esc(r.t)}</h3>${note("info", esc(r.d))}<div style="height:10px"></div>${note("warn", "Vertiges, malaise, soif intense : ce n'est plus une question de calories. Médecin, sans attendre.")}<div style="height:14px"></div><button class="cta acc sm" data-act="doRefeed">Appliquer pendant 7 jours</button>`); },
   doRefeed: () => { closeSheet(); act("Semaine de récupération appliquée", () => { archive("refeeds", S.refeed, addDays(today(), -1)); S.refeed = { from: today(), to: addDays(today(), 6) }; }); },
@@ -2099,7 +2209,9 @@ const A = {
       if (p.f === "kg" ? v > 400 : v > (e.t?.unit === "sec" ? 600 : 100)) { toast(p.f === "kg" ? "Charge trop grande : vérifie la virgule." : "Nombre trop grand : vérifie."); return; }
       s[p.f] = p.f === "reps" ? Math.round(v) : v;
       if (p.f === "kg") e.sets.forEach((x, j) => { if (j > p.s && !x.done && x.min === s.min) x.kg = v; });
-      if (s.done) { const x = day(S.active.k).sets.find(y => y.id === s.id); if (x) { x.reps = s.reps; x.kg = s.kg; } }
+      if (s.done) { const x = day(S.active.k).sets.find(y => y.id === s.id); if (x) { x.reps = s.reps; x.kg = s.kg; }
+        // Charge corrigée (faute de frappe) : le record est recalculé, pour cette série et les suivantes.
+        e.sets.forEach(y => { if (y.done) y.pr = isPR(exName(e), S.active.id, S.active.k, y, e.sets); }); }
       closeSheet(); save(); render(); return; }
     if (p.f === "weight" || p.f === "waist") { const W = p.f === "weight", k = val("padDate") || p.d;
       if (k > today()) { toast("Ce jour n'est pas encore arrivé."); return; }
@@ -2128,8 +2240,8 @@ const A = {
     act("Exercice ajouté", () => { S.active.exs.push({ name, alt: "", useAlt: false, t: { rest: 90, inc: 2.5, unit: "", rir: "", cue: "", perHand: false, muscle: "" }, sets: Array.from({ length: n }, () => ({ id: uid(), min: mn, max: mx, reps: mx, kg, done: false })) }); S.active.cur = S.active.exs.length - 1; }); },
   habit: d => { const h = PLAN.habits.find(x => x.id === d.id); if (!h) return; if (h.auto === "weight") return A.weight(); if (h.auto === "waist") return A.waist();
     act(null, () => { const c = day().checks; c[h.id] = !c[h.id]; }); if (day().checks[h.id]) toast(`${h.label} ✓`, true); },
-  weight: d => { const k = d?.other ? addDays(today(), -1) : d?.today ? today() : cur(), h = S.weights.find(w => w.d === k), l = h || S.weights.filter(w => w.d <= k).sort(byD).pop(); openPad({ f: "weight", d: k, edit: h ? k : null, v: l ? l.kg : "", step: .1, title: d?.other ? "Pesée oubliée" : "Pesée du matin", ok: "Enregistrer" }); },
-  waist: d => { const k = d?.today ? today() : cur(), h = S.waist.find(w => w.d === k), l = h || S.waist.filter(w => w.d <= k).sort(byD).pop(); openPad({ f: "waist", d: k, edit: h ? k : null, v: l ? l.cm : "", step: .5, title: "Tour de taille", ok: "Enregistrer" }); },
+  weight: d => { const k = d?.other ? addDays(today(), -1) : d?.today ? today() : cur(), h = S.weights.find(w => w.d === k), l = h || S.weights.filter(w => w.d <= k).sort(byD).pop(); openPad({ f: "weight", d: k, v: l ? l.kg : "", step: .1, title: d?.other ? "Pesée oubliée" : "Pesée du matin", ok: "Enregistrer" }); },
+  waist: d => { const k = d?.today ? today() : cur(), h = S.waist.find(w => w.d === k), l = h || S.waist.filter(w => w.d <= k).sort(byD).pop(); openPad({ f: "waist", d: k, v: l ? l.cm : "", step: .5, title: "Tour de taille", ok: "Enregistrer" }); },
   kcalMode: d => { S.ui.kcal = d.m; save(); render(); },
   mealSubmit: () => submitMeal(),
   quick: d => submitMeal(d.q, true),
@@ -2144,7 +2256,7 @@ const A = {
   editMeal: d => { const m = day().meals.find(x => x.id === d.id); if (m) mealSheet(m, false); },
   manualMeal: () => mealSheet({}, true),
   saveMeal: d => { const m = { name: val("eName").trim() || "Repas", kcal: num("eKcal") || 0, prot: num("eProt") || 0, carbs: num("eCarbs") || 0, fat: num("eFat") || 0, time: val("eTime") || (past() ? pastTime() : nowHM()), ecart: !!document.getElementById("eEcart")?.checked };
-    closeSheet(); act(d.id ? "Modifié" : "Ajouté", () => { const x = day().meals.find(y => y.id === d.id); if (x) Object.assign(x, m); else day().meals.push({ id: uid(), ...m, food: norm(m.name) }); }); },
+    closeSheet(); act(d.id ? "Modifié" : "Ajouté", () => { const x = day().meals.find(y => y.id === d.id); if (x) Object.assign(x, m, x.name !== m.name ? { food: norm(m.name) } : {}); else day().meals.push({ id: uid(), ...m, food: norm(m.name) }); }); },
   delMeal: d => { closeSheet(); act("Supprimé", () => { const x = day(); x.meals = x.meals.filter(m => m.id !== d.id); }); },
   applyAdj: () => { const A0 = analysis(), r = A0.rule; if (!r?.kcal) return; act("Plan ajusté", () => S.adjust.push({ id: uid(), phase: A0.ph.id, meal: r.meal || (/collation/i.test(r.do) ? "m3" : "m4"), kcal: r.kcal, c: r.c || 0, text: r.do, d: today() })); },
   rmAdj: d => act("Ajustement retiré", () => { const x = S.adjust.find(y => y.id === d.id); if (!x) return; if (!x.d || x.d >= today()) S.adjust = S.adjust.filter(y => y !== x); else x.end = today(); }), // les jours passés gardent leur plan
@@ -2235,25 +2347,44 @@ function render() {
   document.getElementById("tabs").innerHTML = TABS.map(([k, l, icn]) => `<button class="${k === tab ? "on" : ""}" data-act="go" data-t="${k}" aria-label="${l}">${icn}${l}${k === "gym" && S.active ? '<i class="dot"></i>' : ""}</button>`).join("");
   const rb = restHTML(); document.getElementById("restbox").innerHTML = rb; document.body.classList.toggle("resting", !!rb);
   hydratePhotos(app);
+  ringsGo(app);
   composerSync();
   if (tab === "coach") chatScroll();
   celebrate();
 }
 function tick(force) {
   const r = S.rest;
-  if (r && !r.beeped && r.until <= Date.now()) { r.beeped = true; save(); beep(); force = true; }
+  // Pas de bip en retard : revenu dans l'app 2 min après la fin du repos, on ne sonne plus.
+  if (r && !r.beeped && r.until <= Date.now()) { r.beeped = true; save(); if (Date.now() - r.until < 3000) beep(); force = true; }
+  wakeSync();
   if (r && r.until + 10000 < Date.now()) { S.rest = null; save(); force = true; }
   if (force) { const rb = restHTML(); document.getElementById("restbox").innerHTML = rb; document.body.classList.toggle("resting", !!rb); }
   else if (S.rest) { const t = document.getElementById("restT"); if (t) { const left = (S.rest.until - Date.now()) / 1000; t.textContent = mmss(left); const pr = document.querySelector(".restbar .pr"); if (pr) { const c = +pr.getAttribute("stroke-dasharray"); pr.setAttribute("stroke-dashoffset", c * Math.max(0, left / S.rest.total)); } } }
   if (S.active) for (const id of ["elapsed", "elapsed2"]) { const el = document.getElementById(id); if (el) el.textContent = mmss((Date.now() - S.active.start) / 1000); }
 }
 setInterval(tick, 250);
+// Écran gardé allumé pendant une séance en direct : le minuteur de repos reste visible et sonne à l'heure.
+let wake = null, wakeT = 0;
+function wakeSync() {
+  const want = !!S.active && !S.active.edit && !S.active.late && !document.hidden && !staleActive();
+  if (want && !wake && navigator.wakeLock && Date.now() - wakeT > 10000) { wakeT = Date.now();
+    navigator.wakeLock.request("screen").then(l => { if (!S.active) { l.release().catch(() => {}); return; } wake = l; l.addEventListener("release", () => { if (wake === l) wake = null; }); }).catch(() => {}); }
+  else if (!want && wake) { const l = wake; wake = null; l.release().catch(() => {}); }
+}
 
+// Gestes qui méritent un petit « clic » sous le doigt : valider, cocher, démarrer, finir.
+const HAPT = new Set(["set", "habit", "eatPlan", "warm", "fin", "startForm", "startPlain", "startLate", "finish", "doSwap", "doCheat", "quick", "mealSubmit", "chatSend", "saveMeal", "padOk", "garSync", "export"]);
 document.addEventListener("click", e => {
   unlockAudio();
   const el = e.target.closest("[data-act]"); if (!el) return;
-  const f = A[el.dataset.act]; if (f) { e.preventDefault(); f(el.dataset, el); }
+  const f = A[el.dataset.act]; if (f) { e.preventDefault(); if (HAPT.has(el.dataset.act) && !el.disabled) hapt(); f(el.dataset, el); pop(el.dataset); }
 });
+// Seul ce que tu viens de cocher rebondit (l'écran est redessiné à chaque geste : sans ça, tout rebondirait).
+function pop(d) {
+  const sel = d.act === "habit" ? `[data-act="habit"][data-id="${d.id}"]` : d.act === "set" ? `[data-act="set"][data-i="${d.i}"][data-s="${d.s}"]` : null;
+  const n = sel && document.querySelector(sel); if (!n) return;
+  const box = d.act === "set" ? n.closest(".srow") : n; if (box?.classList.contains(d.act === "set" ? "done" : "on")) box.classList.add("pop");
+}
 document.addEventListener("change", e => {
   const el = e.target;
   if (el.dataset?.change === "statEx") { statEx = el.value; render(); }
