@@ -25,9 +25,10 @@ const int = n => Math.round(+n || 0).toLocaleString("fr-FR");
 const mmss = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + pad(s % 60); };
 const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 const plural = (n, w, ws = w + "s") => `${n} ${n > 1 ? ws : w}`;
-const longDate = k => cap(dOf(k).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }));
-const shortDate = k => dOf(k).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }).replace(".", "");
-const hmTxt = t => t ? t.replace(":", " h ") : "";
+const er = (t, k) => dOf(k).getDate() === 1 ? t.replace(/(^|\s)1(?=\s)/, "$11er") : t; // « le 1er février », pas « le 1 février »
+const longDate = k => cap(er(dOf(k).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }), k));
+const shortDate = k => er(dOf(k).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }).replace(".", ""), k);
+const hmTxt = t => t ? t.replace(/^0?(\d+):(\d\d)$/, (_, h, m) => m === "00" ? `${h} h` : `${h} h ${m}`) : ""; // « 19 h », « 9 h 30 »
 const restTxt = s => s >= 60 ? (s % 60 ? `${Math.floor(s / 60)} min ${s % 60}` : `${s / 60} min`) : `${s} s`;
 const round2 = n => Math.round(n * 100) / 100;
 const LS = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
@@ -36,7 +37,7 @@ const LS = { get(k) { try { return localStorage.getItem(k); } catch (e) { return
 /* ================= État ================= */
 const KEY = "coach.v1";
 const blankDay = () => ({ meals: [], sets: [], checks: {}, workout: null, done: false });
-const fresh = () => ({ v: 3, plan: null, days: {}, weights: [], waist: [], next: {}, active: null, rest: null, adjust: [], lastSummary: null, photos: [], badges: {}, seen: {}, deload: null, refeed: null, refeeds: [], deloads: [], lvlSeen: null, ui: { kcal: "left" } });
+const fresh = () => ({ v: 3, plan: null, days: {}, weights: [], waist: [], next: {}, active: null, rest: null, adjust: [], lastSummary: null, photos: [], badges: {}, seen: {}, deload: null, refeed: null, refeeds: [], deloads: [], lvlSeen: null, ov: {}, prefs: {}, cons: [], ui: { kcal: "left" } });
 const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
 function migrate(s) {
   const b = fresh(); if (!s || typeof s !== "object") return b;
@@ -45,10 +46,20 @@ function migrate(s) {
   // Une entrée abîmée est ignorée, jamais l'ensemble : une seule donnée cassée ne doit pas effacer des mois de suivi.
   for (const k in m.days) { const d = m.days[k]; if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !isObj(d)) { delete m.days[k]; continue; }
     m.days[k] = { ...blankDay(), ...d, checks: isObj(d.checks) ? d.checks : {}, meals: Array.isArray(d.meals) ? d.meals.filter(isObj) : [], sets: Array.isArray(d.sets) ? d.sets.filter(isObj) : [], ...(d.acts ? { acts: Array.isArray(d.acts) ? d.acts.filter(isObj) : [] } : {}) }; }
-  for (const f of ["weights", "waist", "adjust", "photos", "refeeds", "deloads"]) m[f] = Array.isArray(m[f]) ? m[f].filter(x => isObj(x) && (f === "adjust" || typeof x.d === "string" || x.from)) : [];
+  for (const f of ["weights", "waist", "adjust", "photos", "refeeds", "deloads"]) m[f] = Array.isArray(m[f]) ? m[f].filter(x => isObj(x) && (f === "adjust" ? typeof x.text === "string" && typeof x.phase === "string" && Number.isFinite(+x.kcal) : typeof x.d === "string" || x.from)) : [];
   for (const f of ["badges", "seen"]) if (!m[f] || typeof m[f] !== "object" || Array.isArray(m[f])) m[f] = {};
   if (!m.next || typeof m.next !== "object") m.next = {};
-  if (m.active && !m.active.v3) { m.active = null; m.rest = null; }
+  // Ce que tu (ou le coach) as décidé pour un jour, tes horaires, tes contraintes : une entrée abîmée est ignorée.
+  m.ov = isObj(m.ov) ? m.ov : {}; const ovMin = addDays(today(), -150);
+  for (const k in m.ov) if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !isObj(m.ov[k]) || k < ovMin) delete m.ov[k];
+  m.prefs = isObj(m.prefs) ? m.prefs : {}; for (const f of ["train", "bed"]) if (m.prefs[f] != null && !/^\d{2}:\d{2}$/.test(m.prefs[f])) delete m.prefs[f];
+  m.cons = Array.isArray(m.cons) ? m.cons.filter(c => isObj(c) && typeof c.text === "string" && Array.isArray(c.ex)) : [];
+  // Séance en cours : une forme abîmée (sans exercices, sans séries) empêcherait l'app de s'ouvrir. Elle est écartée, tes séries déjà notées restent.
+  const a = m.active, okAct = isObj(a) && a.v3 && typeof a.id === "string" && /^\d{4}-\d{2}-\d{2}$/.test(a.k) && typeof a.dayId === "string" && Array.isArray(a.exs) && a.exs.length > 0
+    && a.exs.every(e => isObj(e) && Array.isArray(e.sets) && e.sets.length > 0 && e.sets.every(isObj));
+  if (m.active && !okAct) { m.active = null; m.rest = null; }
+  if (m.active) { m.active.cur = Math.min(Math.max(0, Math.trunc(+m.active.cur) || 0), m.active.exs.length - 1); if (!Number.isFinite(+m.active.start)) m.active.start = Date.now(); if (!isObj(m.active.fin)) m.active.fin = {}; if (typeof m.active.name !== "string") m.active.name = "Séance"; }
+  if (m.rest != null && (!m.active || !isObj(m.rest) || !Number.isFinite(+m.rest.until) || !Number.isFinite(+m.rest.total))) m.rest = null;
   for (const f of ["ai", "program", "goals", "exercises", "advice", "planText"]) delete m[f];
   if (m.gar != null) { const g = m.gar; if (!isObj(g)) delete m.gar; else { // données de la montre : une entrée abîmée est ignorée
     for (const f of ["d", "a"]) if (!isObj(g[f])) g[f] = {}; if (!Array.isArray(g.w)) g.w = [];
@@ -74,7 +85,7 @@ const peek = k => S.days[k] || blankDay();
 
 /* ================= Hôte : téléphone seul ou dans Claude ================= */
 const Host = { kind: "local", col: null, ready: false, sample: null, dict: null, written: {}, busy: {}, again: false, note: "" };
-function coreDoc() { const { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, lvlSeen } = S; return { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, lvlSeen }; }
+function coreDoc() { const { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, refeeds, deloads, lvlSeen, ov, prefs, cons } = S; return { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, refeeds, deloads, lvlSeen, ov, prefs, cons }; }
 let flushT;
 // Mémoire du téléphone pleine : on libère d'abord la place prise par la conversation du coach (tes données passent avant).
 function save() { memo = null; const j = JSON.stringify(S); if (!LS.set(KEY, j)) { try { CH.seg = null; CH.view = CH.view.slice(-40); jset(CHATK, CH); } catch (e) {} if (!LS.set(KEY, j)) { LS.full = true; LS.warn(); } } if (LS.full && LS.get(KEY) === j) LS.full = false; if (Host.ready && Host.col) { clearTimeout(flushT); flushT = setTimeout(flush, 600); } }
@@ -148,12 +159,87 @@ async function loadPlan() {
 /* ================= Plan : phases, journées, séances ================= */
 const phaseOf = k => PLAN.phases.find(p => k >= p.from && k <= p.to) || null;
 const phaseNear = k => phaseOf(k) || (k < PLAN.phases[0].from ? PLAN.phases[0] : PLAN.phases[PLAN.phases.length - 1]);
-function dayPlan(k) {
+// Aliments d'un repas du plan : « 250 g de patate douce » → quantité, aliment, famille. Seuls féculents et gras peuvent varier.
+const ITEMC = new Map();
+function foodIn(t) { let hit = null; for (const x of FOOD_IDX) { const mm = t.match(x.re); if (mm && (!hit || mm.index < hit.i)) hit = { f: x.f, i: mm.index }; } return hit?.f || null; }
+function parseItem(raw) {
+  const t = norm(raw).replace(/(\d),(\d)/g, "$1.$2"), m = t.match(/^(\d+(?:\.\d+)?)\s*(kg|g|ml|cl)?(?=\s|$)/), u = m?.[2] || "";
+  const q = m ? Math.round(+m[1] * (u === "kg" ? 1000 : u === "cl" ? 10 : 1)) : null, f = foodIn(m ? t.slice(m[0].length) : t);
+  const cls = !f || q == null || !/^k?g$/.test(u) ? "fix" : f.p * 4 >= f.k * .4 ? "prot" : f.k <= 45 ? "veg" : f.f * 9 >= f.k * .6 ? "fat" : f.c * 4 >= f.k * .55 ? "carb" : "fix";
+  return { raw: String(raw).trim(), q, g: /^k?g$/.test(u), f, cls };
+}
+function itemsOf(txt) { const key = String(txt || ""); if (!ITEMC.has(key)) ITEMC.set(key, key.split(/,\s*/).filter(x => x.trim()).map(parseItem)); return ITEMC.get(key).map(x => ({ ...x })); }
+const withQ = (it, g) => it.raw.replace(/^\s*\d+(?:[.,]\d+)?\s*(kg|g)?/i, `${g} g`);
+const bareFood = it => it.raw.replace(/^\s*\d+(?:[.,]\d+)?\s*(kg|g|ml|cl)?\s*(de |d['’]\s*)?/i, "");
+const itemsTxt = its => its.filter(i => !i.g || i.q > 0).map(i => i.g ? withQ(i, i.q) : i.raw).join(", ");
+// « Ajoute 40 g de riz sec au dîner », « Enlève les 50 g de riz du dîner » : la règle de ton plan, reportée dans la liste du repas.
+function adjItems(its, text) {
+  const m = String(text || "").match(/\b(ajoute|enl[eè]ve|retire)\s+(?:les\s+)?(\d+)\s*g\s+(?:de\s+|d['’]\s*)?([^:(.]+)/i); if (!m) return false;
+  const sign = /^ajoute/i.test(m[1]) ? 1 : -1, g = +m[2], what = m[3].split(/\s+(?:au|à la|du|de la|dans|pour)\s+/i)[0].trim(), f = foodIn(norm(what)); if (!f) return false;
+  const it = its.find(i => i.f === f && i.g); if (it) { it.q = Math.max(0, it.q + sign * g); return true; }
+  if (sign < 0) return false;
+  its.push(parseItem(`${g} g de ${what}`)); return true;
+}
+const ORD = ["Premier", "Deuxième", "Troisième", "Quatrième", "Cinquième", "Sixième", "Septième"];
+const POSTRE = /salle|s[ée]ance|sport|entra[iî]n|training/i;
+// Le plan de repas d'un jour : type de journée de la phase, règles appliquées, et le repas « après la salle » qui suit la vraie séance.
+// Jour de repos : pas de repas d'après séance. Séance le soir : c'est le repas qui suit qui le devient. Un repas prévu pendant la séance passe juste après.
+function dayPlan(k) { return M("dp" + k, () => {
   const ph = phaseNear(k), N = PLAN.nutrition.days, rf = refeedOn(k) && N[PLAN.phases[0].day], base = rf || N[ph.day] || Object.values(N)[0];
   const adj = rf ? [] : S.adjust.filter(a => a.phase === ph.id && (!a.d || a.d <= k) && (!a.end || k < a.end));
-  const meals = base.meals.map(m => { const a = adj.filter(x => x.meal === m.id); return a.length ? { ...m, kcal: m.kcal + sum(a, x => x.kcal), c: m.c + sum(a, x => x.c || 0), adj: a.map(x => x.text) } : m; });
-  return { ...base, kcal: base.kcal + sum(adj, a => a.kcal), c: base.c + sum(adj, a => a.c || 0), meals, phase: ph };
-}
+  let meals = base.meals.map(m => { const a = adj.filter(x => x.meal === m.id); if (!a.length) return m;
+    const its = itemsOf(m.items), ok = a.map(x => adjItems(its, x.text)).every(Boolean);
+    return { ...m, kcal: m.kcal + sum(a, x => x.kcal), c: m.c + sum(a, x => x.c || 0), adj: a.map(x => x.text), ...(ok ? { items: itemsTxt(its), adjIn: true } : {}) }; });
+  const mt = S.ov[k]?.mt || {}; meals = meals.map(m => mt[m.id] ? { ...m, time: mt[m.id], moved: m.time, byYou: true } : m);
+  const ag = agenda(k), trains = ag.type === "train" || ag.type === "done" || (S.active?.k === k && !S.active.edit), win = trains ? sessWin(k) : null;
+  let postId = null;
+  if (win) {
+    meals = meals.map(m => { const t0 = tOrd(m.time); return !m.byYou && t0 >= win.s - 30 && t0 < win.e ? { ...m, time: hmOfMin(Math.ceil((win.e + 15) / 5) * 5), moved: m.moved || m.time, byGym: true } : m; });
+    postId = meals.filter(m => tOrd(m.time) >= win.e - 15).sort((a, b) => tOrd(a.time) - tOrd(b.time))[0]?.id || null;
+  } else if (trains) postId = meals.find(m => m.post)?.id || null;
+  meals = meals.map((m, i) => m.id === postId ? (m.post ? m : { ...m, post: true, postMoved: true }) : m.post ? { ...m, post: false, slot: POSTRE.test(m.slot) ? `${ORD[i] || "Autre"} repas` : m.slot, wasPost: true } : m)
+    .sort((a, b) => tOrd(a.time) - tOrd(b.time));
+  return { ...base, kcal: base.kcal + sum(adj, a => a.kcal), c: base.c + sum(adj, a => a.c || 0), meals, phase: ph, ag, win, trains };
+}); }
+// Ce qui est fait de chaque repas du plan : coché, remplacé par un repas noté librement vers la même heure
+// (au moins 40 % de ses calories, à 2 h près), ou sauté. « C'était en plus » sur un repas libre l'empêche de remplacer.
+function mealSt(k) { return M("ms" + k, () => {
+  const d = peek(k), dp = dayPlan(k), now = k === today() ? nowMin() : 1e5, skip = new Set(S.ov[k]?.skip || []), by = new Map(), claimed = new Map();
+  for (const x of d.meals) if (x.planId && !by.has(x.planId)) by.set(x.planId, x);
+  for (const x of d.meals.filter(y => !y.planId && !y.extra && y.time && tOrd(y.time) <= now).sort((a, b) => tOrd(a.time) - tOrd(b.time))) {
+    const t = tOrd(x.time), c = dp.meals.filter(m => !by.has(m.id) && !claimed.has(m.id) && !skip.has(m.id) && Math.abs(tOrd(m.time) - t) <= 120 && x.kcal >= m.kcal * .4)
+      .sort((a, b) => Math.abs(tOrd(a.time) - t) - Math.abs(tOrd(b.time) - t))[0];
+    if (c) claimed.set(c.id, x); }
+  return { by, claimed, skip, done: id => by.has(id) || claimed.has(id) };
+}); }
+// Portions du jour : ce qui reste à manger s'ajuste pour finir la journée sur l'objectif, sans rien sauter.
+// Seuls féculents et gras bougent (−60 % à +50 %) ; protéines et légumes jamais ; aucun repas sous la moitié de sa taille.
+// Un repas passé depuis 1 h 30 sans être coché compte comme mangé tel que prévu (tu as pu oublier de le cocher).
+function liveMeals(k) { return M("lm" + k, () => {
+  const dp = dayPlan(k), out = { dp, meals: dp.meals, delta: 0, got: 0, on: false };
+  if (k !== today()) return out;
+  const d = peek(k), now = nowMin(), st = mealSt(k), skip = st.skip, eaten = st.done, due = m => tOrd(m.time) + 90 < now;
+  const rem = dp.meals.filter(m => !eaten(m.id) && !skip.has(m.id) && !due(m));
+  const consumed = macros(d.meals).kcal + sum(dp.meals.filter(m => !eaten(m.id) && !skip.has(m.id) && due(m)), m => m.kcal), delta = Math.round(dp.kcal - consumed - sum(rem, m => m.kcal));
+  if (!rem.length || Math.abs(delta) < 120) return { ...out, delta };
+  const P = rem.map(m => { const its = itemsOf(m.items), flex = sum(its.filter(i => i.cls === "carb" || i.cls === "fat"), i => i.q * i.f.k / 100);
+    return { m, its, flex, lo: Math.max(.4, flex ? 1 - m.kcal * .5 / flex : 1), hi: 1.5 }; }).filter(p => p.flex >= 40);
+  if (!P.length) return { ...out, delta };
+  const tot = f => sum(P, p => (Math.min(p.hi, Math.max(p.lo, f)) - 1) * p.flex);
+  let lo = 0, hi = 2; for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (tot(mid) < delta) lo = mid; else hi = mid; }
+  const f = (lo + hi) / 2, by = {};
+  for (const p of P) {
+    const fm = Math.min(p.hi, Math.max(p.lo, f)), chg = []; let dk = 0, dpr = 0, dc = 0, dfa = 0; if (Math.abs(fm - 1) < .04) continue;
+    for (const it of p.its) { if (it.cls !== "carb" && it.cls !== "fat") continue; const ng = Math.max(0, Math.round(it.q * fm / 5) * 5); if (ng === it.q) continue;
+      const dg = ng - it.q; dk += dg * it.f.k / 100; dpr += dg * it.f.p / 100; dc += dg * it.f.c / 100; dfa += dg * it.f.f / 100;
+      chg.push({ food: bareFood(it), from: it.q, to: ng }); it.q = ng; }
+    if (chg.length) by[p.m.id] = { ...p.m, items: itemsTxt(p.its), kcal: Math.round(p.m.kcal + dk), p: Math.round(p.m.p + dpr), c: Math.round(p.m.c + dc), f: Math.round(p.m.f + dfa), live: chg, plan0: p.m };
+  }
+  const meals = dp.meals.map(m => by[m.id] || m);
+  return { dp, meals, delta, got: Math.round(sum(Object.values(by), m => m.kcal - m.plan0.kcal)), on: Object.keys(by).length > 0 };
+}); }
+const deW = w => (/^(?:[aeiouàâäéèêëîïôöùûüœæ]|h(?:u[iî]|erb))/i.test(w) ? "d'" : "de ") + w; // « d'avocat », « d'huile », « de riz », « de haricots »
+const chgTxt = c => c.to ? `${c.to} g ${deW(c.food)} au lieu de ${c.from}` : `pas ${deW(c.food)}`;
 const progDays = () => PLAN.program.days;
 function exSets(ex, k) {
   if (Array.isArray(ex.sets)) return ex.sets.map(s => ({ min: s.min, max: s.max, kg: s.kg ?? ex.kg ?? 0 }));
@@ -165,17 +251,119 @@ function schemeOf(sets, unit) {
   const g = []; sets.forEach(x => { const r = rangeTxt(x.min, x.max), L = g[g.length - 1]; if (L && L.r === r) L.n++; else g.push({ r, n: 1 }); });
   return g.map(x => `${x.n} × ${x.r}${unit === "sec" ? " s" : ""}`).join(" + ");
 }
-const totalSets = (pd, k) => sum(pd.exercises, e => { const n = exSets(e, k).length; return deloadOn(k) ? Math.max(1, n - 1) : n; }); // semaine allégée : une série de moins
-function lastWorkout(before) { let b = null; for (const k in S.days) { const w = S.days[k].workout; if (w && (!before || k < before) && (!b || k > b.k)) b = { k, id: w.dayId }; } return b; }
-function sessionFor(k) {
-  const days = progDays(), d = peek(k), wd = dow(k);
-  if (d.workout) return { pd: days.find(x => x.id === d.workout.dayId) || days[0], done: true };
-  const last = lastWorkout(k);
-  let pd;
-  if (last) { const i = days.findIndex(x => x.id === last.id); pd = days[(i + 1) % days.length]; }
-  else pd = days.find(x => x.dow === wd) || days.find(x => x.dow > wd) || days[0];
-  return { pd, done: false, rest: !days.some(x => x.dow === wd) };
+const totalSets = (pd, k) => sum(pd.exercises, e => { const n = exSets(e, k).length; return lightOn(k) ? Math.max(1, n - 1) : n; }); // séance ou semaine allégée : une série de moins
+/* ================= Agenda : ce que chaque jour est, une seule source pour toute l'app ================= */
+// Jours d'entraînement : ceux de ton programme (lun → ven). Les autres : repos.
+// Séances en tour complet : la suivante est la première pas encore faite du tour, dans l'ordre du programme.
+// Séance ratée : elle reste à faire et décale les suivantes (règle de ton plan). Jamais deux le même jour.
+// S.ov[jour] : ce que tu (ou le coach) as décidé pour ce jour : repos imprévu, séance choisie, heure, séance prudente ou allégée, repas sauté ou déplacé.
+const trainDow = k => progDays().some(x => x.dow === dow(k));
+const pdOf = id => progDays().find(x => x.id === id) || null;
+const durMin = pd => (String(pd?.duration || "").match(/\d+/g) || []).map(Number).pop() || 60;
+const natural = k => progDays().find(x => x.dow === dow(k)) || null;
+const OFFW = { malade: "malade", blesse: "blessé", indispo: "pas dispo", ferme: "salle fermée", repos: "repos", voyage: "en déplacement", famille: "repas de famille" };
+const offTxt = o => OFFW[o] || String(o || "repos");
+function wList() { return M("wl", () => Object.keys(S.days).sort().filter(k => S.days[k].workout && pdOf(S.days[k].workout.dayId)).map(k => ({ k, id: S.days[k].workout.dayId }))); }
+// Tour en cours : la séance qui l'a ouvert, et celles déjà faites. Séance refaite avant la fin : un nouveau tour part d'elle.
+function cycStep(c, id, n) {
+  c = !c || c.done.has(id) ? { a: id, done: new Set() } : { a: c.a, done: new Set(c.done) };
+  c.done.add(id); if (c.done.size >= n) c = { a: c.a, done: new Set() }; // tour complet : le suivant repart du même point
+  return c;
 }
+function cycleBefore(k) { return M("cy" + k, () => { const n = progDays().length; let c = null; for (const w of wList()) { if (w.k >= k) break; c = cycStep(c, w.id, n); } return c; }); }
+function firstPending(c, k, res) {
+  const P = progDays(); if (!P.length) return null;
+  const a0 = c ? c.a : (natural(k) || P.find(x => x.dow > dow(k)) || P[0]).id, a = Math.max(0, P.findIndex(x => x.id === a0));
+  const order = P.slice(a).concat(P.slice(0, a)), done = c?.done || new Set();
+  return order.find(p => !done.has(p.id) && !res?.has(p.id)) || order.find(p => !done.has(p.id)) || order[0];
+}
+// Les 3 semaines qui viennent, à partir d'aujourd'hui : chaque séance à faire va sur le prochain jour d'entraînement libre.
+const AG_H = 22;
+function projection() { return M("proj", () => {
+  const t = today(), n = progDays().length, out = {}, ks = Array.from({ length: AG_H }, (_, i) => addDays(t, i)); let c = cycleBefore(t);
+  ks.forEach((k, i) => {
+    const d = peek(k), o = S.ov[k] || {}, live = S.active && S.active.k === k && !S.active.edit ? pdOf(S.active.dayId) : null;
+    if (d.workout && pdOf(d.workout.dayId)) { out[k] = { type: "done", pd: pdOf(d.workout.dayId) }; c = cycStep(c, d.workout.dayId, n); return; }
+    if (live) { out[k] = { type: "train", pd: live, live: true }; c = cycStep(c, live.id, n); return; }
+    if (o.off) { out[k] = { type: "off", why: o.off }; return; }
+    if (!o.session && !trainDow(k)) { out[k] = { type: "rest" }; return; }
+    const res = new Set(); for (let j = i + 1; j < Math.min(AG_H, i + 8); j++) { const x = S.ov[ks[j]]; if (x?.session && !x.off) res.add(x.session); } // gardées pour le jour choisi
+    const pd = (o.session && pdOf(o.session)) || firstPending(c, k, res); if (!pd) { out[k] = { type: "rest" }; return; }
+    out[k] = { type: "train", pd, picked: !!(o.session && pdOf(o.session)) }; c = cycStep(c, pd.id, n);
+  });
+  // Retard ou avance au début de chaque jour : + 1 par jour d'entraînement sans séance, − 1 par séance un jour de repos.
+  let lag = histLag(t); for (const k of ks) { const a = out[k], s = a.type === "train" || a.type === "done"; a.lag = lag; if (lag != null) lag += trainDow(k) ? (s ? 0 : 1) : (s ? -1 : 0); }
+  // Rattrapage : un jour de repos où tu as vraiment une séance de retard (jamais quand une séance en plus t'a mis en avance). Facultatif, un seul par week-end.
+  ks.forEach((k, i) => { const a = out[k]; if (a.type !== "rest") return;
+    const nk = ks.slice(i + 1).find(x => out[x].type === "train"), nx = nk ? out[nk] : null; if (!nx) return;
+    a.next = { k: nk, pd: nx.pd };
+    const y = addDays(k, -1), yw = peek(y).workout && !trainDow(y), no = S.ov[k]?.nomake || (!trainDow(y) && S.ov[y]?.nomake);
+    const L = !yw && !no && !nx.picked && !nx.live && startKey() <= k ? lagOf(nx.pd, nk, nx.lag) : 0; if (L > 0) { a.makeup = nx.pd; a.behind = L; } });
+  for (const k of ks) if (out[k].type === "off" && !out[k].next) { const nk = ks.find(x => x > k && out[x].type === "train"); if (nk) out[k].next = { k: nk, pd: out[nk].pd }; }
+  return out;
+}); }
+// Retard (> 0) ou avance (< 0) sur la semaine type au début du jour t, en séances. On part du dernier jour « aligné »
+// (séance faite = celle du programme ce jour-là) : + 1 par jour d'entraînement sans séance, − 1 par séance un jour de repos.
+function histLag(t) { return M("hl" + t, () => {
+  const s0 = startKey(); let j = addDays(t, -1), n = 0;
+  for (; j >= s0; j = addDays(j, -1)) { const pd = pdOf(peek(j).workout?.dayId), nat = natural(j); if (pd && nat && pd.id === nat.id) break; if (++n > 42) return null; }
+  let lag = 0; for (let x = addDays(j, 1); x < t; x = addDays(x, 1)) { const w = !!pdOf(peek(x).workout?.dayId); if (trainDow(x) && !w) lag++; else if (!trainDow(x) && w) lag--; }
+  return lag;
+}); }
+// La séance pd le jour k face à la semaine type : > 0 séances de retard (une ratée décale la suite), < 0 d'avance (séance en plus), 0 celle du jour.
+function lagOf(pd, k, lag) {
+  const P = progDays(), n = P.length, nat = natural(k); if (!pd || !nat || pd.id === nat.id || n < 2) return 0;
+  const ix = id => P.findIndex(x => x.id === id), dd = ((ix(nat.id) - ix(pd.id)) % n + n) % n;
+  if (lag && ((lag % n) + n) % n === dd) return lag; // l'historique explique l'écart : il donne le sens (3 jours malade = 3 de retard, pas 2 d'avance)
+  return dd <= n / 2 ? dd : dd - n; // sinon, le plus court chemin dans le tour
+}
+// Le jour k : { type: train | done | missed | rest | off, pd (séance du jour, ou la prochaine), next, makeup, why, shifted (en retard), ahead (séances d'avance) }
+function agenda(k) { return M("ag" + k, () => {
+  const t = today(), d = peek(k), o = S.ov[k] || {};
+  if (k >= t && k < addDays(t, AG_H)) { const a = projection()[k], lg = a.type === "train" && !a.picked && !a.live ? lagOf(a.pd, k, a.lag) : 0; return { ...a, pd: a.pd || a.next?.pd || null, shifted: lg > 0, ahead: lg < 0 ? -lg : 0 }; }
+  if (d.workout) return { type: "done", pd: pdOf(d.workout.dayId) || natural(k) };
+  if (o.off) return { type: "off", why: o.off, pd: firstPending(cycleBefore(k), k) };
+  if (k > t) return trainDow(k) ? { type: "train", pd: natural(k) } : { type: "rest", pd: null };
+  if (k < startKey()) return { type: "rest", pd: null, pre: true };
+  if ((o.session && pdOf(o.session)) || trainDow(k)) return { type: "missed", pd: (o.session && pdOf(o.session)) || firstPending(cycleBefore(k), k) };
+  return { type: "rest", pd: firstPending(cycleBefore(k), k) };
+}); }
+// Séance attendue ce jour-là (pour le score et les bilans) : un jour d'entraînement, pas un repos ni un rattrapage facultatif.
+const planned = k => { const a = agenda(k); return a.type === "train" || a.type === "missed" || (a.type === "done" && (trainDow(k) || !!S.ov[k]?.session)); };
+// Compatibilité : { pd, done, rest }
+function sessionFor(k) { const a = agenda(k); return { pd: a.pd || progDays()[0] || null, done: a.type === "done", rest: !["train", "done", "missed"].includes(a.type), a }; }
+// Heure de séance : celle dite pour ce jour, ton heure habituelle, sinon la médiane de tes dernières séances chronométrées.
+function learnedTrain() { return M("lt", () => { const v = wList().slice(-12).map(w => S.days[w.k].workout).filter(w => w.start && !w.late).map(w => { const x = new Date(w.start); return x.getHours() * 60 + x.getMinutes(); }).filter(m => m >= DAY_START * 60);
+  if (v.length < 3) return null; v.sort((a, b) => a - b); const m = v[v.length >> 1]; return pad(Math.floor(m / 60)) + ":" + pad(m % 60); }); }
+const trainTime = k => S.ov[k]?.time ? { t: S.ov[k].time, src: "day" } : S.prefs.train ? { t: S.prefs.train, src: "pref" } : learnedTrain() ? { t: learnedTrain(), src: "learn" } : null;
+const minOfTs = ts => { const x = new Date(ts); return tOrd(pad(x.getHours()) + ":" + pad(x.getMinutes())); };
+const hmOfMin = m => { m = ((Math.round(m) % 1440) + 1440) % 1440; return pad(Math.floor(m / 60)) + ":" + pad(m % 60); };
+// Créneau de la séance du jour, en minutes de la journée de l'app : réel, en cours, ou prévu.
+function sessWin(k) {
+  const d = peek(k), w = d.workout, a = S.active?.k === k && !S.active.edit && !S.active.late ? S.active : null, ag = agenda(k);
+  if (w?.start && w?.end) return { s: minOfTs(w.start), e: minOfTs(w.end), real: true };
+  if (a) return { s: minOfTs(a.start), e: minOfTs(a.start) + durMin(pdOf(a.dayId)), live: true };
+  if (!w && ag.type !== "train") return null;
+  const tt = trainTime(k); return tt ? { s: tOrd(tt.t), e: tOrd(tt.t) + durMin(ag.pd), src: tt.src } : null;
+}
+// Séance du jour : normale, prudente (récup faible : tu gardes ta réserve) ou allégée (une série de moins partout).
+const lightOn = k => deloadOn(k) || S.ov[k]?.mode === "light";
+function sessMode(k) { return M("sm" + k, () => {
+  const o = S.ov[k];
+  if (deloadOn(k)) return { m: "light", why: "semaine allégée du plan" };
+  if (o?.mode && o.mode !== "normal") return { m: o.mode, why: o.modeWhy || "" };
+  if (o?.mode === "normal") return { m: "normal", why: "" };
+  if (k === today()) { const rc = garRecovery(k); if (rc?.lvl === 0) return { m: "prudent", why: `récup faible${rc.why.length ? " : " + rc.why.join(", ") : ""}`, auto: true }; }
+  return { m: "normal", why: "" };
+}); }
+const MODEW = { normal: "normale", prudent: "prudente", light: "allégée" };
+const dayName = k => { const n = diffDays(today(), k); return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : n === -1 ? "hier" : n > 1 && n < 7 ? dOf(k).toLocaleDateString("fr-FR", { weekday: "long" }) : dOf(k).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "short" }).replace(".", ""); };
+const inTxt = m => m <= 0 ? (m > -60 ? "maintenant" : "en retard") : m < 60 ? `dans ${m} min` : `dans ${Math.floor(m / 60)} h${m % 60 ? " " + pad(m % 60) : ""}`;
+// Ce que tu décides pour un jour (repos, heure, intensité, repas sauté) : une entrée par jour, vidée quand il n'y a plus rien.
+function ovSet(k, f) { const o = S.ov[k] || (S.ov[k] = {}); f(o); for (const x in o) if (o[x] == null || o[x] === false || (Array.isArray(o[x]) && !o[x].length) || (isObj(o[x]) && !Object.keys(o[x]).length)) delete o[x]; if (!Object.keys(o).length) delete S.ov[k]; }
+// Contraintes (douleur, matériel) : exercices évités jusqu'à une date, remplacés par l'alternative du programme.
+const consOn = k => S.cons.filter(c => (!c.from || c.from <= k) && (!c.until || k <= c.until));
+const avoidOf = (name, k) => consOn(k).find(c => c.ex.includes(name)) || null;
 // Tonnage : charge × reps, ×2 pour un exercice « kg par main », rien pour un exercice en secondes.
 let exMap = null, exMapP = null;
 const exOf = n => { if (exMapP !== PLAN) { exMapP = PLAN; exMap = new Map(); for (const e of PLAN.program.days.flatMap(p => p.exercises)) for (const x of [e.name, e.alt]) if (x && !exMap.has(x)) exMap.set(x, e); } return exMap.get(n) || null; };
@@ -193,12 +381,12 @@ const score = s => s.kg > 0 ? s.kg * (1 + s.reps / 30) : s.reps;
 function stalled(name) { const h = history(name).slice(-4).map(x => Math.max(...x.sets.map(score))); return h.length === 4 && Math.max(h[1], h[2], h[3]) <= h[0]; }
 
 /* ================= Toast, annuler, son, confettis ================= */
-let undoSnap = null, toastT;
-function toast(msg, undo = false) {
+let undoSnap = null, undoMore = null, toastT; // undoMore : ce qu'Annuler remet en plus (mémoire et conversation après une restauration)
+function toast(msg, undo = false, ms = 2600) {
   if (LS.full && undo) { msg = "Pas enregistré : mémoire du téléphone pleine."; undo = false; } // jamais « noté ✓ » sur un ajout perdu
   document.getElementById("toastText").textContent = msg;
   document.getElementById("toastUndo").classList.toggle("hidden", !undo);
-  const t = document.getElementById("toast"); t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600);
+  const t = document.getElementById("toast"); t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), ms);
 }
 function act(msg, fn) { undoSnap = JSON.stringify(S); fn(); save(); render(); if (msg) toast(msg, true); }
 let audio;
@@ -376,28 +564,32 @@ function weekCheats(k) { const mon = addDays(k, -((dOf(k).getDay() + 6) % 7)); l
 
 /* ================= Coach (règles du plan) ================= */
 function foodTips(k) {
-  const dp = dayPlan(k), d = peek(k), m = macros(d.meals), now = nowMin(), isToday = k === today(), tips = [];
-  const eaten = id => d.meals.some(x => x.planId === id);
-  const trained = !!d.workout || (S.active && S.active.k === k);
-  const post = dp.meals.find(x => x.post), wEnd = d.workout?.end ? new Date(d.workout.end) : null;
+  const L = liveMeals(k), dp = dayPlan(k), d = peek(k), m = macros(d.meals), now = nowMin(), isToday = k === today(), tips = [], ms = mealSt(k), skip = ms.skip;
+  const eaten = ms.done;
+  const trained = !!d.workout || (S.active && S.active.k === k && !S.active.edit);
+  const post = L.meals.find(x => x.post), wEnd = d.workout?.end ? minOfTs(d.workout.end) : null;
   // Repas d'après séance : coché dans le plan, ou au moins 20 g de protéines notés après la fin de la séance.
-  const after = wEnd ? tOrd(pad(wEnd.getHours()) + ":" + pad(wEnd.getMinutes())) - 15 : post ? hm(post.time) - 60 : 0;
+  const after = wEnd != null ? wEnd - 15 : post ? tOrd(post.time) - 60 : 0;
   const postOk = post && (eaten(post.id) || sum(d.meals.filter(x => tOrd(x.time) >= after), x => x.prot) >= 20);
-  if (isToday && post && !postOk && trained) tips.push({ k: "warn", t: `<b>Repas après la salle : obligatoire.</b> ${esc(post.items)}.` });
+  if (isToday && post && !postOk && trained) tips.push({ k: "warn", id: "post", t: `<b>${esc(post.slot)} · après la salle : obligatoire.</b> ${esc(post.items)}.` });
   const ban = PLAN.habits.find(h => h.id === "noenergy");
   if (ban && (!ban.until || k <= ban.until) && d.meals.some(x => /boisson energisante/.test(x.food || norm(x.name)))) tips.push({ k: "warn", t: "Monster ou Celsius noté : c'est la première piste pour ta fatigue. Un café avant 15 h à la place." });
   if (d.meals.some(x => /^cafe/.test(x.food || norm(x.name)) && tOrd(x.time) >= 15 * 60)) tips.push({ k: "warn", t: "Café après 15 h : il coûte environ 45 min de sommeil. Demain, avant 15 h." });
-  if (d.meals.some(x => x.ecart && x.kind !== "cheat")) tips.push({ k: "info", t: "Écart noté. Pas de panique : reprends le plan au prochain repas, sans compenser." });
+  if (d.meals.some(x => x.ecart && x.kind !== "cheat")) tips.push({ k: "info", t: L.on ? "Écart noté. Pas de panique : tu ne sautes rien, la suite de ta journée s'ajuste un peu." : "Écart noté. Pas de panique : reprends le plan au prochain repas, sans rien sauter." });
   const cheat = PLAN.nutrition.cheat;
   if (cheat && weekCheats(k) > cheat.perWeek) tips.push({ k: "warn", t: `Déjà ${weekCheats(k)} écarts (${esc(cheat.label.toLowerCase())}) cette semaine : la limite, c'est ${cheat.perWeek}.` });
   const left = dp.kcal - m.kcal, leftP = dp.p - m.protein;
   if (left < -150) tips.push({ k: "warn", t: `Tu dépasses de ${int(-left)} kcal. Pour la suite : protéines maigres et légumes, pas de féculents ni de sucre.` });
   if (isToday) {
-    const next = dp.meals.find(x => !eaten(x.id) && hm(x.time) + 90 >= now);
-    const missed = dp.meals.filter(x => !eaten(x.id) && hm(x.time) + 90 < now);
+    if (L.on) { const ch = L.meals.filter(x => x.live); tips.push({ k: "info", id: "live", t: `<b>Ta journée s'ajuste.</b> ${L.delta < 0 ? `${int(-L.delta)} kcal de plus que prévu jusqu'ici` : `${int(L.delta)} kcal de moins que prévu jusqu'ici`} : ${ch.map(x => `${esc(x.slot.toLowerCase())}, ${x.live.map(c => esc(chgTxt(c))).join(", ")}`).join(" ; ")}. Protéines inchangées.` }); }
+    const next = L.meals.find(x => !eaten(x.id) && !skip.has(x.id) && tOrd(x.time) + 90 >= now);
+    const missed = L.meals.filter(x => !eaten(x.id) && !skip.has(x.id) && tOrd(x.time) + 90 < now);
     if (next && left > 0) tips.push({ k: "next", id: "next", t: `<b>Prochain repas à ${hmTxt(next.time)} · ${esc(next.slot)}</b><br><span class="mut">${esc(next.items)}</span>` });
     if (missed.length && left > 300) tips.push({ k: "info", id: "missed", t: `${missed.map(x => esc(x.slot)).join(", ")} : pas encore coché${missed.length > 1 ? "s" : ""}. Mangé ? Touche « Mangé » dans le plan, plus bas.` });
-    if (leftP > 30 && now > 18 * 60 && left > -150) tips.push({ k: "info", id: "prot", t: `Il te manque ${int(leftP)} g de protéines : ne saute ni la collation ni le dîner.` });
+    // Repas sauté : ses protéines manquent. Le reste s'ajuste en calories, mais pas en protéines.
+    const pExp = m.protein + sum(L.meals.filter(x => !eaten(x.id) && !skip.has(x.id)), x => x.p), gap = Math.round(dp.p - pExp);
+    if (skip.size && gap >= 15) { const sk = Math.ceil(gap / .11 / 50) * 50; tips.push({ k: "warn", id: "prot", t: `Repas sauté : il te manquera <b>${gap} g de protéines</b>. Ajoute ${sk} g de skyr (ou du blanc de poulet) à ton prochain repas.` }); }
+    else if (leftP > 30 && now > 18 * 60 && left > -150) tips.push({ k: "info", id: "prot", t: `Il te manque ${int(leftP)} g de protéines : ne saute ni la collation ni le dîner.` });
   }
   if (!tips.length) tips.push({ k: "ok", t: Math.abs(left) <= 150 ? "Journée pile dans le plan. Parfait." : "Tout est dans le plan. Continue comme ça." });
   return tips;
@@ -410,42 +602,29 @@ function habitDone(h, k) {
   return !!d.checks[h.id];
 }
 const habitsFor = k => PLAN.habits.filter(h => (!h.until || k <= h.until) && (h.dow == null || h.dow === dow(k)));
-function analysis() {
-  const k = today(), ph = phaseNear(k);
-  const avg = end => { const from = addDays(end, -6); const ws = S.weights.filter(w => w.d >= from && w.d <= end); return ws.length >= 3 ? sum(ws, w => w.kg) / ws.length : null; };
-  const a0 = avg(k), a1 = avg(addDays(k, -7)), a2 = avg(addDays(k, -14));
-  const loss1 = a0 != null && a1 != null ? a1 - a0 : null, loss2 = a1 != null && a2 != null ? a2 - a1 : null;
-  const rules = PLAN.tracking.rules?.[ph.id] || [], hasMetric = rules.some(r => r.metric);
-  let rule = null;
-  for (const r of rules) {
-    if (r.skipWeeks) { const dd = diffDays(ph.from, k); if (dd >= 0 && dd < 7 * r.skipWeeks) { rule = r; break; } continue; }
-    if (r.else) { rule = loss1 == null && hasMetric ? { wait: true, do: "Pas encore assez de pesées : il en faut 3 par semaine pour comparer les moyennes d'une semaine à l'autre." } : r; break; }
-    const vals = (r.weeks === 2 ? [loss1, loss2] : [loss1]).map(v => v == null ? null : (r.metric === "gain" ? -v : v));
-    if (vals.some(v => v == null)) continue;
-    if (vals.every(v => r.op === ">" ? v > r.v : v < r.v)) { rule = r; break; }
-  }
-  return { a0, a1, loss1, loss2, rule, ph };
-}
-
 /* ================= Séance : logique ================= */
 const exT = e => ({ rest: e.rest || 90, inc: e.inc ?? 2.5, unit: e.unit || "", rir: e.rir || "", cue: e.cue || "", perHand: !!e.perHand, muscle: e.muscle || "" });
 function startWorkout(dayId, form = "ok", after = false) {
   const k = cur(), back = k < today(), late = back || after, pd = progDays().find(d => d.id === dayId); if (!pd) return;
   if (peek(k).workout) { toast(late ? "Séance déjà notée ce jour-là : touche Corriger." : "Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
   unlockAudio();
-  const wid = uid();
+  const wid = uid(), lt = lightOn(k), avoided = [];
   const exs = pd.exercises.map(e => {
-    const rec = back ? null : S.next[e.name], prev = lastSession(e.name, null, k);
-    const sets = exSets(e, k).slice(0, deloadOn(k) ? Math.max(1, exSets(e, k).length - 1) : undefined).map((s, i) => {
+    // Contrainte du moment (douleur, matériel) : l'alternative du programme d'office.
+    const av = avoidOf(e.name, k), useAlt = !!(av && e.alt), nm = useAlt ? e.alt : e.name; if (av) avoided.push({ e: e.name, alt: useAlt ? e.alt : "", why: av.text });
+    const rec = back ? null : S.next[nm], prev = lastSession(nm, null, k);
+    const sets = exSets(e, k).slice(0, lt ? Math.max(1, exSets(e, k).length - 1) : undefined).map((s, i) => {
       const r = rec?.sets?.[i], p = prev?.sets[i] || prev?.sets[prev.sets.length - 1];
       // Première fois : reps au bas de la fourchette. Cocher sans modifier ne doit pas faire monter la charge la fois suivante.
       return { id: uid(), min: s.min, max: s.max, kg: r?.kg ?? p?.kg ?? s.kg ?? 0, reps: r?.reps ?? p?.reps ?? s.min, done: false };
     });
-    return { name: e.name, alt: e.alt || "", useAlt: false, t: exT(e), sets };
+    return { name: e.name, alt: e.alt || "", useAlt, t: exT(e), sets, ...(av ? { why: av.text } : {}) };
   });
-  act(null, () => { S.active = { v3: 1, id: wid, k, dayId, name: pd.name, start: Date.now(), cur: 0, warm: false, fin: {}, exs, form, deload: deloadOn(k), ...(late ? { late: true } : {}) }; S.rest = null; tab = "gym"; });
+  act(null, () => { S.active = { v3: 1, id: wid, k, dayId, name: pd.name, start: Date.now(), cur: 0, warm: false, fin: {}, exs, form, deload: deloadOn(k), ...(lt && !deloadOn(k) ? { light: true } : {}), ...(late ? { late: true } : {}) }; S.rest = null; tab = "gym"; });
   window.scrollTo(0, 0);
-  toast(back ? `Séance du ${longDate(k).toLowerCase()} : touche ✓ sur chaque série faite.` : late ? "Touche ✓ sur chaque série faite, puis Enregistrer." : deloadOn(k) ? "Semaine allégée : une série de moins partout." : form === "top" ? "En forme : vise le haut de la fourchette, sans toucher à la réserve. 🔥" : form === "vide" ? "Séance normale, en gardant ta réserve. Je surveille." : "C'est parti. Bonne séance 💪");
+  const avTxt = avoided.length ? ` ${avoided.map(x => x.alt ? `${x.e} → ${x.alt}` : `${x.e} : à éviter`).join(" · ")} (${avoided[0].why}).` : "";
+  if (avTxt && !back) { toast(`Adapté :${avTxt}`); return; }
+  toast(back ? `Séance du ${longDate(k).toLowerCase()} : touche ✓ sur chaque série faite.` : late ? "Touche ✓ sur chaque série faite, puis Enregistrer." : deloadOn(k) ? "Semaine allégée : une série de moins partout." : lt ? "Séance allégée : une série de moins partout." : form === "top" ? "En forme : vise le haut de la fourchette, sans toucher à la réserve. 🔥" : form === "vide" ? "Séance normale, en gardant ta réserve. Je surveille." : "C'est parti. Bonne séance 💪");
 }
 const exName = e => e.useAlt && e.alt ? e.alt : e.name;
 // Rouvre une séance terminée pour corriger charges, répétitions, séries oubliées.
@@ -551,7 +730,6 @@ const startKey = () => PLAN.start || PLAN.phases[0]?.from || today();
 // Premier jour noté : début du plan, ou premier jour où l'app a servi s'il a commencé après. Les jours d'avant ne sont pas des zéros.
 const scoreFrom = () => M("from", () => { const s0 = startKey(), wd = new Set(S.weights.filter(w => w.src !== "garmin").map(w => w.d)); // une pesée de la balance n'est pas une journée où l'app a servi
   return Object.keys(S.days).filter(k => { const d = S.days[k]; return k >= s0 && (d.meals?.length || d.sets?.length || d.workout || d.acts?.length || wd.has(k) || Object.values(d.checks || {}).some(Boolean)); }).sort()[0] || s0; });
-const planned = k => progDays().some(x => x.dow === dow(k));
 function allKeys() { return M("keys", () => { const s = new Set(Object.keys(S.days)); for (const a of [S.weights, S.waist, S.photos]) for (const x of a) s.add(x.d); return [...s].filter(k => k <= today()).sort(); }); }
 function dayScore(k) { return M("sc" + k, () => {
   const d = peek(k), dp = dayPlan(k), m = macros(d.meals), hs = habitsFor(k), hd = hs.filter(h => habitDone(h, k)).length, pl = planned(k);
@@ -587,13 +765,13 @@ function streak() { return M("streak", () => {
   for (let j = st; j <= t; j = addDays(j, 1)) { if (valid(j)) { run++; best = Math.max(best, run); } else if (j !== t) run = 0; }
   return { n, best: Math.max(best, n) };
 }); }
-function perfectWeeks() { return M("pw", () => { let n = 0; for (let mon = monday(startKey()); addDays(mon, 6) < today(); mon = addDays(mon, 7)) { const ks = Array.from({ length: 7 }, (_, i) => addDays(mon, i)).filter(k => k >= startKey()); if (ks.length === 7 && ks.every(k => !planned(k) || peek(k).workout) && ks.filter(valid).length >= 5) n++; } return n; }); }
+function perfectWeeks() { return M("pw", () => { let n = 0; for (let mon = monday(startKey()); addDays(mon, 6) < today(); mon = addDays(mon, 7)) { const ks = Array.from({ length: 7 }, (_, i) => addDays(mon, i)).filter(k => k >= startKey()); if (ks.length === 7 && ks.filter(k => peek(k).workout).length >= ks.filter(planned).length && ks.filter(valid).length >= 5) n++; } return n; }); }
 const avg7 = (k, min = 3) => { const a = S.weights.filter(w => w.d >= addDays(k, -6) && w.d <= k); return a.length >= min ? sum(a, w => w.kg) / a.length : null; };
 function periodStats(from, to) {
   const t = today(), end = to > t ? t : to, ks = []; for (let k = from; k <= end; k = addDays(k, 1)) ks.push(k);
   // Le jour en cours ne pèse sur la note et les moyennes qu'une fois validé : un mardi à 19 h ne doit pas plomber la semaine.
   const live = ks[ks.length - 1] === t && dayScore(t).total < 70, f0 = scoreFrom(), kd = (live ? ks.slice(0, -1) : ks).filter(k => k >= f0);
-  const sc = kd.map(dayScore), sets = ks.flatMap(k => peek(k).sets), logged = kd.filter(k => peek(k).meals.length >= 2);
+  const sc = kd.map(dayScore), sets = ks.flatMap(k => peek(k).sets), logged = kd.filter(dayComplete);
   const plannedN = ks.filter(k => planned(k) && k >= f0 && (k < t || peek(k).workout)).length, done = ks.filter(k => peek(k).workout).length;
   const mk = k => macros(peek(k).meals), prs = [...new Set(ks.flatMap(k => prEvents()[k] || []))];
   const ups = [];
@@ -602,11 +780,15 @@ function periodStats(from, to) {
     if (!before.length) continue; const b0 = before.reduce((a, s) => score(s) > score(a) ? s : a), b1 = inW.reduce((a, s) => score(s) > score(a) ? s : a);
     if (score(b1) > score(b0)) ups.push({ name, a: b0, b: b1, gain: score(b1) / score(b0) - 1 });
   }
-  const span = ks.length, prevFrom = addDays(from, -span), prevVol = sum(Object.keys(S.days).filter(k => k >= prevFrom && k < from), k => volOf(S.days[k].sets));
+  // Volume : comparé aux mêmes jours de la période d'avant (lundi → mercredi contre lundi → mercredi), jamais à une période commencée avant toi.
+  const L = diffDays(from, to) + 1, [y0, m0] = from.split("-").map(Number), pad2 = x => String(x).padStart(2, "0");
+  const prevFrom = from.slice(5) === "01-01" && L >= 365 ? `${y0 - 1}-01-01` : from.slice(8) === "01" && L >= 28 && L <= 31 ? (m0 === 1 ? `${y0 - 1}-12-01` : `${y0}-${pad2(m0 - 1)}-01`) : addDays(from, -L);
+  const pe = addDays(prevFrom, ks.length - 1), prevEnd = pe < from ? pe : addDays(from, -1);
+  const prevVol = L > 1 && prevFrom >= f0 ? sum(Object.keys(S.days).filter(k => k >= prevFrom && k <= prevEnd), k => volOf(S.days[k].sets)) : 0, prevPart = end < to;
   const waistIn = S.waist.filter(w => w.d >= from && w.d <= end).sort(byD), waistPrev = S.waist.filter(w => w.d < from).sort(byD).pop();
   return {
     from, start: ks.find(k => k >= f0) || from, end, days: kd.length, live, sc, avg: sc.length ? sum(sc, s => s.total) / sc.length : 0, valid: sc.filter(s => s.total >= 70).length,
-    plannedN, done, sets: sets.length, vol: volOf(sets), prevVol, prs, ups: ups.sort((a, b) => b.gain - a.gain),
+    plannedN, done, sets: sets.length, vol: volOf(sets), prevVol, prevPart, prs, ups: ups.sort((a, b) => b.gain - a.gain),
     logged: logged.length, kcal: logged.length ? sum(logged, k => mk(k).kcal) / logged.length : null, planKcal: logged.length ? sum(logged, k => dayPlan(k).kcal) / logged.length : null,
     prot: logged.length ? sum(logged, k => mk(k).protein) / logged.length : null, planProt: logged.length ? sum(logged, k => dayPlan(k).p) / logged.length : null,
     hab: sum(sc, s => s.hd) / Math.max(1, sum(sc, s => s.hn)), weighN: S.weights.filter(w => w.d >= from && w.d <= end).length,
@@ -619,9 +801,13 @@ const gradeCol = s => s >= 80 ? "var(--ok)" : s >= 70 ? "#9BE15D" : s >= 55 ? "v
 
 /* ---------- Adaptation : dépense réelle, rythme, plancher, semaine allégée ---------- */
 function paceBand(ph) { const rs = PLAN.tracking.rules?.[ph.id] || [], lo = rs.find(r => r.metric && r.op === "<"), hi = rs.find(r => r.metric && r.op === ">"); return lo && hi ? { metric: lo.metric, lo: Math.min(lo.v, hi.v), hi: Math.max(lo.v, hi.v) } : null; }
+// Journée complète : chaque repas du plan coché, remplacé ou sauté, ou au moins 90 % du plan noté. Les autres (repas oubliés)
+// ne comptent dans aucune moyenne : un oubli ne doit jamais passer pour une journée où tu as peu mangé.
+function dayComplete(k) { return M("dc" + k, () => { const d = peek(k); if (!d.meals.length) return false; const st = mealSt(k), dp = dayPlan(k);
+  return dp.meals.every(m => st.done(m.id) || st.skip.has(m.id)) || macros(d.meals).kcal >= dp.kcal * .9; }); }
 function adaptive() { return M("adapt", () => {
   const t = today(), from = addDays(t, -20), ks = []; for (let k = from; k < t; k = addDays(k, 1)) ks.push(k);
-  const logged = ks.filter(k => peek(k).meals.length >= 2 && macros(peek(k).meals).kcal >= dayPlan(k).kcal * .5);
+  const logged = ks.filter(dayComplete);
   const wA = avg7(addDays(from, 6)), wB = avg7(addDays(t, -1)), span = diffDays(addDays(from, 6), addDays(t, -1));
   const floor = (PLAN.tracking.goals || []).flatMap(g => g.items).find(i => i.floor)?.floor || null;
   const cur = avg7(t) ?? avg7(t, 1), ph = phaseNear(t), band = paceBand(ph);
@@ -631,12 +817,74 @@ function adaptive() { return M("adapt", () => {
   const change = wB - wA, perWeek = change / span * 7;
   return { ok: true, ...base, intake, plan, over: intake - plan, perWeek, tdee: Math.round((intake - change * 7700 / span) / 10) * 10 };
 }); }
+
+/* ---------- La décision de la semaine : un seul moteur, lu partout (Suivi, bilans, Aujourd'hui, coach) ---------- */
+// On compare des semaines complètes (lundi → dimanche), entières dans la phase, après les semaines que ton plan dit d'ignorer
+// et après le dernier changement (ajustement : 2 semaines pour juger ; semaine de récupération : on attend que l'eau retombe).
+// Chaque règle répond oui, non, ou « pas encore » : il manque des pesées → on attend en le disant, jamais « rien à changer ».
+// Un levier (riz en plus, avoine en moins) est actif ou non : jamais deux fois, un seul par repas ; le levier inverse annule
+// d'abord celui en cours (retour au plan de base). Tu manges hors plan : on te dit de coller au plan avant de toucher aux calories.
+const wkW = mon => { const ws = S.weights.filter(w => w.d >= mon && w.d <= addDays(mon, 6)); return { mon, n: ws.length, v: ws.length >= 3 ? sum(ws, w => w.kg) / ws.length : null }; };
+const leversOn = (ph, k) => S.adjust.filter(a => a.phase === ph.id && (!a.d || a.d <= k) && (!a.end || k < a.end));
+const nextMon = k => { const m = monday(k); return m < k ? addDays(m, 7) : m; };
+const kgTxt = loss => Math.abs(loss) < .005 ? "0 kg" : `${loss >= 0 ? "−" : "+"}${fmt(Math.abs(loss), 2)} kg`; // perte positive = poids en baisse
+const quo = t => `« ${String(t).replace(/[.\s]+$/, "")} »`;
+function decide() { return M("decide", () => {
+  const t = today(), ph = phaseNear(t), rules = PLAN.tracking.rules?.[ph.id] || [], end = PLAN.phases[PLAN.phases.length - 1].to;
+  const els = rules.find(r => r.else), skip = rules.find(r => r.skipWeeks), floor = adaptive().floor, cur = avg7(t) ?? avg7(t, 1);
+  const out = (verdict, o) => ({ ph, verdict, kind: verdict === "adjust" ? "warn" : verdict === "wait" ? "info" : o.reason ? "warn" : "ok", why: "", when: null, rule: null, action: null, reason: null, W, intake: null, ...o });
+  // Début des semaines qu'on peut comparer.
+  let start = addDays(nextMon(ph.from), 7 * (skip?.skipWeeks || 0)), cause = skip ? "first" : "phase", chg = null;
+  for (const a of S.adjust) if (a.phase === ph.id) for (const x of [a.d, a.end]) if (x && x <= t && nextMon(x) > start) { start = nextMon(x); cause = "adj"; chg = x; }
+  for (const r of [S.refeed, ...(S.refeeds || [])]) if (r && r.to >= ph.from && r.from <= t) { const s0 = addDays(nextMon(addDays(r.to, 1)), 7); if (s0 > start) { start = s0; cause = "refeed"; chg = r.to; } }
+  const W = []; for (let m = start; addDays(m, 6) < t && addDays(m, 6) <= ph.to; m = addDays(m, 7)) W.push(wkW(m));
+  if (t > end) return out("stick", { do: "Ton plan est terminé.", why: "Fais le point avec le coach pour la suite." });
+  const metric = rules.filter(r => r.metric);
+  if (!metric.length) return out("stick", { do: els?.do || "Rien à changer.", rule: els || null });
+  const L = W.length - 1, nm = addDays(monday(t), 7);
+  // Variation d'une semaine par rapport à la précédente. undefined : pas encore de semaine ; null : pas assez de pesées.
+  const lossAt = i => i < 1 ? undefined : W[i - 1].v == null || W[i].v == null ? null : W[i - 1].v - W[i].v;
+  const val = (r, j) => { const x = lossAt(L - j); return x == null ? x : r.metric === "gain" ? -x : x; };
+  const test = r => { const vs = Array.from({ length: r.weeks || 1 }, (_, j) => val(r, j)), ok = v => r.op === ">" ? v > r.v : v < r.v;
+    return vs.some(v => v != null && !ok(v)) ? "no" : vs.every(v => v != null) ? "yes" : "unknown"; };
+  let hit = null, unk = null;
+  for (const r of metric) { const s0 = test(r); if (s0 === "unknown") { unk ||= r; continue; } if (s0 === "yes" && !unk) { hit = r; break; } }
+  const l1 = lossAt(L), l2 = lossAt(L - 1);
+  const facts = l1 == null ? "" : l2 != null && (hit || unk)?.weeks === 2 ? `Deux dernières semaines : ${kgTxt(l2)} puis ${kgTxt(l1)}.` : `Semaine du ${shortDate(W[L].mon)} : ${fmt(W[L].v, 1)} kg de moyenne, ${kgTxt(l1)} par rapport à la semaine d'avant.`;
+  const ks = W.slice(-2).flatMap(w => Array.from({ length: 7 }, (_, i) => addDays(w.mon, i))).filter(dayComplete);
+  const intake = ks.length >= 5 ? { n: ks.length, kcal: sum(ks, k => macros(peek(k).meals).kcal) / ks.length, plan: sum(ks, k => dayPlan(k).kcal) / ks.length } : null;
+  if (hit) {
+    if (!hit.kcal) return out("stick", { do: hit.do, why: facts, rule: hit });
+    const on = leversOn(ph, t), same = on.find(a => a.text === hit.do), opp = on.filter(a => Math.sign(a.kcal) !== Math.sign(hit.kcal)).sort(byD).pop(),
+      full = on.find(a => a !== same && a.meal === hit.meal && Math.sign(a.kcal) === Math.sign(hit.kcal));
+    if (same || full) return out("stick", { reason: "talk", rule: hit, intake, do: "Rien de plus dans ton plan : parles-en au coach.", why: `${facts} Ton plan dit ${quo(hit.do)} : c'est déjà fait depuis le ${shortDate((same || full).d)}.` });
+    const action = opp ? { type: "remove", adj: opp } : { type: "add", rule: hit }, dk = opp ? -opp.kcal : hit.kcal;
+    if (dk < 0 && floor && cur != null && cur <= floor + .5) return out("stick", { reason: "floor", rule: hit, intake, do: `Ne coupe rien : tu approches du plancher de ${fmt(floor)} kg.`, why: `Ta moyenne est à ${fmt(cur)} kg. Ton plan : jamais sous ${fmt(floor)} kg sans en reparler.` });
+    const over = intake ? intake.kcal - intake.plan : 0;
+    if (dk < 0 && over > 150) return out("stick", { reason: "eat", rule: hit, intake, do: "Colle au plan cette semaine, sans rien enlever.", why: `${facts} Mais tu as mangé en moyenne ${int(over)} kcal de plus que prévu par jour (${plural(intake.n, "journée complète", "journées complètes")}) : le plan n'est pas en cause.` });
+    if (dk > 0 && over < -150) return out("stick", { reason: "eat", rule: hit, intake, do: "Mange tout ton plan cette semaine, sans rien ajouter.", why: `${facts} Mais tu as mangé en moyenne ${int(-over)} kcal de moins que prévu par jour (${plural(intake.n, "journée complète", "journées complètes")}) : commence par manger ce qui est prévu.` });
+    return out("adjust", { rule: hit, action, intake, do: opp ? `Retour au plan de base : on annule ${quo(opp.text)}.` : hit.do, why: opp ? `${facts} Ton plan dit ${quo(hit.do)}, mais l'ajustement du ${shortDate(opp.d)} va dans l'autre sens : on l'annule d'abord.` : facts });
+  }
+  if (unk) {
+    if (W.length < 2) { const when = addDays(start, 14) > nm ? addDays(start, 14) : nm;
+      return out("wait", { when, do: `Rien à changer. Premier verdict ${longDate(when).toLowerCase()}.`, why: cause === "first" ? skip.do : cause === "adj" ? `Plan ajusté le ${shortDate(chg)} : on lui laisse 2 semaines complètes avant de juger.` : cause === "refeed" ? "Semaine de récupération : on attend que l'eau retombe avant de comparer." : "Il faut deux semaines complètes dans la phase pour comparer." }); }
+    if (l1 == null) { const w = W[L].v == null ? W[L] : W[L - 1];
+      return out("wait", { when: nm, reason: "weigh", do: "Pèse-toi au moins 3 matins cette semaine.", why: `${w.n ? plural(w.n, "seule pesée", "pesées seulement") : "Aucune pesée"} la semaine du ${shortDate(w.mon)} : il en faut 3 (4 idéalement) pour comparer les semaines. Sans ça, je ne change rien.` }); }
+    return out("wait", { when: nm, rule: unk, do: "Rien à changer cette semaine.", why: `${facts} Si la semaine prochaine va dans le même sens, ton plan dit : ${quo(unk.do)}.` });
+  }
+  return out("stick", { rule: els || null, intake, do: !els || els.do.length < 12 ? "Rien à changer : tu es dans le rythme." : els.do, why: facts });
+}); }
+// Applique la décision de la semaine (ton geste, ou le coach avec ton accord) : un levier ajouté, ou le levier inverse annulé.
+function applyDecision(D) {
+  const a = D?.action, t = today(); if (D?.verdict !== "adjust" || !a) return false;
+  if (a.type === "add") S.adjust.push({ id: uid(), phase: D.ph.id, meal: a.rule.meal || (/collation/i.test(a.rule.do) ? "m3" : "m4"), kcal: a.rule.kcal, c: a.rule.c || 0, text: a.rule.do, d: t });
+  else { const x = S.adjust.find(y => y.id === a.adj.id); if (!x) return false; if (!x.d || x.d >= t) S.adjust = S.adjust.filter(y => y !== x); else x.end = t; }
+  return true;
+}
 function coachCalls() {
-  const ad = adaptive(), out = [];
-  if (ad.floor && ad.cur != null && ad.cur <= ad.floor + .5) out.push({ k: "warn", t: `<b>Plancher en vue.</b> Ta moyenne est à ${fmt(ad.cur)} kg, ton plan dit jamais sous ${fmt(ad.floor)} kg : on arrête de descendre.` });
+  const ad = adaptive(), D = decide(), out = [{ k: D.kind, t: `<b>${esc(D.do)}</b>${D.why ? ` ${esc(D.why)}` : ""}` }];
+  if (ad.floor && ad.cur != null && ad.cur <= ad.floor + .5 && D.reason !== "floor") out.push({ k: "warn", t: `<b>Plancher en vue.</b> Ta moyenne est à ${fmt(ad.cur)} kg, ton plan dit jamais sous ${fmt(ad.floor)} kg : on arrête de descendre.` });
   if (ad.ok) {
-    const pace = ad.band?.metric === "loss" ? -ad.perWeek : ad.perWeek;
-    if (ad.band && ad.over > 150 && (ad.band.metric === "loss" ? pace < ad.band.lo : pace > ad.band.hi)) out.push({ k: "warn", t: `<b>Le plan n'est pas en cause.</b> Tu manges en moyenne ${int(ad.over)} kcal de plus que prévu. Colle au plan une semaine avant de toucher aux calories.` });
     const tgt = weightTarget(), goal = (PLAN.tracking.goals || []).find(g => g.items.some(i => i.type === "weight"));
     if (tgt && goal && ad.cur != null && goal.date > today()) { const proj = ad.cur + ad.perWeek * diffDays(today(), goal.date) / 7; out.push({ k: Math.abs(proj - tgt) <= .7 ? "ok" : "info", t: `Au rythme actuel : environ <b>${fmt(Math.max(ad.floor || 0, proj))} kg</b> le ${shortDate(goal.date)}, pour une cible de ${fmt(tgt)} kg.` }); }
   }
@@ -710,7 +958,7 @@ function bilanHTML(kind, off) {
   if (P.from > t || (P.to < startKey() && !allKeys().some(k => k >= P.from && k <= P.to))) return `<div class="empty">Rien sur cette période.</div>`;
   const g = Math.round(s.avg), good = [], bad = [];
   if (kind === "d") {
-    const d = dayScore(P.from), rows = [["Séance", d.train, 40, d.pl ? (peek(P.from).workout ? "faite" : P.from === t ? "à faire" : "manquée") : "repos prévu"], ["Calories", d.kcal, 25, d.logged ? `${int(d.m.kcal)} / ${int(d.dp.kcal)} kcal` : "rien noté"], ["Protéines", d.prot, 20, `${int(d.m.protein)} / ${d.dp.p} g`], ["Habitudes", d.hab, 15, `${d.hd}/${d.hn}`]];
+    const d = dayScore(P.from), rows = [["Séance", d.train, 40, d.pl ? (peek(P.from).workout ? "faite" : P.from === t ? "à faire" : "manquée") : peek(P.from).workout ? "faite en plus" : agenda(P.from).type === "off" ? `repos (${offTxt(agenda(P.from).why)})` : "repos prévu"], ["Calories", d.kcal, 25, d.logged ? `${int(d.m.kcal)} / ${int(d.dp.kcal)} kcal` : "rien noté"], ["Protéines", d.prot, 20, `${int(d.m.protein)} / ${d.dp.p} g`], ["Habitudes", d.hab, 15, `${d.hd}/${d.hn}`]];
     return `<div class="bhead"><div><div class="lbl">${esc(P.label)}</div><div class="num big">${d.total}<small>/100</small></div></div><div class="grade" style="--g:${gradeCol(d.total)}">${grade(d.total)}</div></div>
     ${rows.map(([l, v, mx, tx]) => `<div class="brow"><span class="b sm">${l}</span><span class="xs mut grow">${tx}</span><span class="num">${v}<small>/${mx}</small></span></div>${bar(v / mx, v >= mx ? "var(--ok)" : v ? "var(--warn)" : "var(--s3)")}`).join("")}
     <div class="xs mut" style="margin-top:10px">${d.total >= 70 ? "Journée validée : elle compte pour ta série." : `Il faut 70 pour valider la journée. ${P.from === t ? "Encore " + (70 - d.total) + " points." : ""}`} · +${dayXP(P.from)} XP</div>${(() => { const r = gDay(P.from); const x = r ? [r.st != null ? `${int(r.st)} pas` : "", r.sl?.s ? `sommeil ${hDur(r.sl.s)}` : "", r.rhr ? `FC repos ${r.rhr}` : "", r.hv?.n ? `VFC ${r.hv.n} ms` : ""].filter(Boolean) : []; return x.length ? `<div class="xs mut" style="margin-top:6px">Montre : ${x.join(" · ")}</div>` : ""; })()}`;
@@ -718,8 +966,9 @@ function bilanHTML(kind, off) {
   const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
   if (s.plannedN) (s.done >= s.plannedN ? good : bad).push(s.done >= s.plannedN ? `Toutes les séances faites (${s.done}/${s.plannedN}).` : `${plural(s.plannedN - s.done, "séance manquée", "séances manquées")}. Règle du plan : tu la fais à la place de la suivante.`);
   if (s.prs.length) good.push(`${plural(s.prs.length, "record")} : ${s.prs.slice(0, 3).map(esc).join(" · ")}${s.prs.length > 3 ? "…" : "."}`);
-  if (s.prevVol && s.vol) (s.vol >= s.prevVol ? good : bad).push(`Volume ${s.vol >= s.prevVol ? "+" : "−"}${Math.abs(Math.round((s.vol / s.prevVol - 1) * 100))} % par rapport à la période d'avant.`);
-  if (s.logged < s.days * .7 && s.days >= 3) bad.push(`Repas notés ${s.logged}/${s.days} jours. Sans ça, je ne peux pas ajuster ton plan.`);
+  const prevW = { w: "la semaine d'avant", m: "le mois d'avant", y: "l'année d'avant" }[kind] || "la période d'avant";
+  if (s.prevVol && s.vol) (s.vol >= s.prevVol ? good : bad).push(`Volume ${s.vol >= s.prevVol ? "+" : "−"}${Math.abs(Math.round((s.vol / s.prevVol - 1) * 100))} % ${s.prevPart ? `sur les mêmes jours que ${prevW}` : `par rapport à ${prevW}`}.`);
+  if (s.logged < s.days * .7 && s.days >= 3) bad.push(`Journées notées en entier : ${s.logged}/${s.days}. Un repas oublié rend la journée inutilisable pour ajuster ton plan : coche-le ou touche « Sauté ».`);
   if (s.prot != null) (s.prot >= s.planProt * .9 ? good : bad).push(`Protéines : ${pct(s.prot, s.planProt)} % de ta cible en moyenne.`);
   if (s.kcal != null && Math.abs(s.kcal - s.planKcal) > 150) bad.push(`Calories : ${s.kcal > s.planKcal ? "+" : "−"}${int(Math.abs(s.kcal - s.planKcal))} kcal par jour par rapport au plan.`); else if (s.kcal != null) good.push("Calories dans le plan.");
   if (s.days >= 5 && s.weighN < Math.floor(s.days / 7 * 3)) bad.push(`${plural(s.weighN, "pesée")} : il en faut 3 par semaine pour lire la tendance.`);
@@ -745,7 +994,7 @@ function bilansCard() {
 }
 function bilanBrief(kind, off) {
   const P = periodOf(kind, off), s = periodStats(P.from, P.to), ad = adaptive(), n = v => v != null ? int(v) : "?";
-  return `Bilan ${P.label} (${s.start} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (période d'avant ${int(s.prevVol)} kg), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.${s.gar ? ` Montre : ${s.gar.st.v != null ? int(s.gar.st.v) : "?"} pas/jour, sommeil ${s.gar.sl.v != null ? hDur(s.gar.sl.v) : "?"} par nuit, FC au repos ${s.gar.rhr.v != null ? Math.round(s.gar.rhr.v) : "?"}, VFC ${s.gar.hv.v != null ? Math.round(s.gar.hv.v) + " ms" : "?"}, ${plural(s.gar.nAct, "activité cardio", "activités cardio")}, ${s.gar.im} min intensives.` : ""}`;
+  return `Bilan ${P.label} (${s.start} → ${s.end}) : note ${Math.round(s.avg)}/100, ${s.valid}/${s.days} jours validés, séances ${s.done}/${s.plannedN}, volume ${int(s.vol)} kg (${s.prevVol ? `mêmes jours de la période d'avant : ${int(s.prevVol)} kg` : "pas de période d'avant comparable"}), ${s.prs.length} records, ${s.ups.slice(0, 3).map(u => u.name + " " + u.a.kg + "×" + u.a.reps + " → " + u.b.kg + "×" + u.b.reps).join(", ") || "pas de progrès notable"}. Calories moyennes ${n(s.kcal)} pour ${n(s.planKcal)} prévues, protéines ${n(s.prot)} g pour ${n(s.planProt)} g, repas notés ${s.logged}/${s.days} jours, habitudes ${Math.round(s.hab * 100)} %, ${s.cheats} écarts. Poids moyen ${s.w0 != null ? fmt(s.w0) : "?"} → ${s.w1 != null ? fmt(s.w1) : "?"} kg. Métabolisme mesuré : ${ad.ok ? `${ad.tdee} kcal/j, ${fmt(ad.perWeek, 2)} kg/sem` : "pas encore assez de données"}. Exercices en baisse : ${drops().join(", ") || "aucun"}.${s.gar ? ` Montre : ${s.gar.st.v != null ? int(s.gar.st.v) : "?"} pas/jour, sommeil ${s.gar.sl.v != null ? hDur(s.gar.sl.v) : "?"} par nuit, FC au repos ${s.gar.rhr.v != null ? Math.round(s.gar.rhr.v) : "?"}, VFC ${s.gar.hv.v != null ? Math.round(s.gar.hv.v) + " ms" : "?"}, ${plural(s.gar.nAct, "activité cardio", "activités cardio")}, ${s.gar.im} min intensives.` : ""}`;
 }
 function badgesCard() {
   const B = badgeList(), ok = B.filter(b => b.ok), next = B.filter(b => !b.ok && !b.goal).sort((a, b) => b.v / b.n - a.v / b.n).slice(0, 3);
@@ -763,9 +1012,22 @@ function adaptCard() {
       <div style="text-align:right"><div class="num" style="font-size:22px;color:${inBand ? "var(--ok)" : "var(--warn)"}">${ad.perWeek <= 0 ? "−" : "+"}${fmt(Math.abs(ad.perWeek), 2)} kg</div><div class="xs mut">par semaine</div></div></div>
       ${band ? `<div class="xs mut" style="margin-top:8px">Rythme visé par ton plan (${esc(ad.ph.name)}) : ${band.metric === "loss" ? `perte de ${fmt(band.lo)} à ${fmt(band.hi)} kg` : `entre ${band.lo < 0 ? "−" : "+"}${fmt(Math.abs(band.lo))} et +${fmt(band.hi)} kg`} par semaine.</div>` : ""}
       <div class="xs mut" style="margin-top:4px">Tu manges en moyenne ${int(ad.intake)} kcal, ton plan en prévoit ${int(ad.plan)}.</div>`; }
-  return `<div class="card"><div class="lbl" style="margin-bottom:10px">Ton métabolisme, mesuré</div>${body}${calls.length ? `<div style="height:12px"></div><button class="btn" data-act="bilan" data-b="w">${calls.length > 1 ? `Voir les ${calls.length} décisions du coach` : "Voir la décision du coach"}</button>` : ""}
+  return `<div class="card"><div class="lbl" style="margin-bottom:10px">Ton métabolisme, mesuré</div>${body}${calls.length > 1 ? calls.slice(1).map(c => `<div style="height:10px"></div>${note(c.k, c.t)}`).join("") : ""}
   ${refeedRule() && phaseNear(today()).day !== PLAN.phases[0].day ? (refeedOn(today()) ? `<div style="height:10px"></div>${note("info", `Semaine à ${int(dayPlan(today()).kcal)} kcal jusqu'au ${shortDate(rangeAt(S.refeed, S.refeeds, today()).to)}.`)}<div style="height:8px"></div><button class="btn" data-act="stopRefeed">Arrêter maintenant</button>` : `<div style="height:10px"></div><button class="btn" data-act="refeedAsk">Fatigue ou faim permanente ?</button>`) : ""}</div>`;
 }
+
+// La décision de la semaine, telle que le moteur la donne : quoi faire, pourquoi, et le bouton pour l'appliquer.
+function decisionCard(full) {
+  const D = decide(), t = today(), on = leversOn(D.ph, t), W = D.W.slice(-3);
+  const btn = D.verdict === "adjust" ? `<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">${D.action.type === "remove" ? "Revenir au plan de base" : "Appliquer au plan"}</button>` : "";
+  const rows = full && W.some(w => w.n) ? `<div style="margin-top:12px">${W.map((w, i) => { const p = i ? W[i - 1] : D.W[D.W.length - W.length - 1], d = p?.v != null && w.v != null ? p.v - w.v : null;
+    return `<div class="brow"><span class="sm grow">Sem. du ${shortDate(w.mon)}</span><span class="xs mut">${plural(w.n, "pesée")}</span><span class="num" style="min-width:74px;text-align:right">${w.v != null ? fmt(w.v) + " kg" : "—"}</span><span class="xs b" style="min-width:64px;text-align:right">${d != null ? kgTxt(d) : ""}</span></div>`; }).join("")}</div>` : "";
+  return `<div class="card"><div class="lbl" style="margin-bottom:8px">Ce que tu fais cette semaine</div>${note(D.kind, `<b>${esc(D.do)}</b>${D.why ? `<br><span class="xs">${esc(D.why)}</span>` : ""}`)}${btn}${rows}
+    ${full ? on.map(x => `<div class="row" style="margin-top:10px"><span class="sm grow">Actif depuis le ${shortDate(x.d)} : ${esc(x.text)}</span><button class="btn" data-act="rmAdj" data-id="${x.id}">Retirer</button></div>`).join("") : ""}
+    ${full && (PLAN.tracking.manual || []).length ? `<details style="margin-top:12px"><summary class="sm b mut">Autres signaux à surveiller +</summary>${PLAN.tracking.manual.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</details>` : ""}</div>`;
+}
+// Sur Aujourd'hui, seulement quand ton plan demande un changement cette semaine.
+const todayDecision = () => { const D = decide(); return D.verdict === "adjust" ? `<div class="card tight"><div class="lbl" style="margin-bottom:8px">Ton plan s'ajuste cette semaine</div>${note("warn", `<b>${esc(D.do)}</b><br><span class="xs">${esc(D.why)}</span>`)}<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">${D.action.type === "remove" ? "Revenir au plan de base" : "Appliquer"}</button></div>` : ""; };
 
 /* ---------- Photos : sur le téléphone, jamais envoyées ---------- */
 const POSES = [["face", "Corps de face"], ["dos", "Corps de dos"], ["profil", "Corps de profil"], ["vface", "Visage de face"], ["vprofil", "Visage de profil"]];
@@ -833,22 +1095,39 @@ function photoViewSheet(id) {
 
 /* ---------- Forme du jour, semaine allégée, bilans automatiques ---------- */
 function formSheet(id) {
+  const rc = garRecovery(today()), rec = sessMode(today()).m === "prudent" ? "vide" : rc ? ["vide", "ok", "top"][rc.lvl] : null;
   sheet(`<h3>Comment tu te sens ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Je cale ta séance là-dessus.</p>
-  <div class="forms">${[["vide", "Vidé", "😮‍💨"], ["ok", "Normal", "🙂"], ["top", "En forme", "🔥"]].map(([f, l, e]) => `<button class="formb" data-act="startForm" data-id="${id}" data-f="${f}"><span class="emo">${e}</span>${l}</button>`).join("")}</div>
+  <div class="forms">${[["vide", "Vidé", "😮‍💨"], ["ok", "Normal", "🙂"], ["top", "En forme", "🔥"]].map(([f, l, e]) => `<button class="formb ${f === rec ? "rec" : ""}" data-act="startForm" data-id="${id}" data-f="${f}"><span class="emo">${e}</span>${l}${f === rec ? "<small>conseillé</small>" : ""}</button>`).join("")}</div>
   ${garFormNote()}${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(rangeAt(S.deload, S.deloads, today()).to)} : une série de moins partout.`)}` : ""}
   <div style="height:14px"></div><button class="cta soft sm" data-act="startLate" data-id="${id}">${I.check} Déjà faite : la noter sans chrono</button>`);
+}
+// Adapter la séance du jour : heure (les repas suivent), intensité, ou pas de séance (elle passe au prochain jour d'entraînement).
+function adaptSheet() {
+  const k = today(), ag = agenda(k), sm = sessMode(k), tt = trainTime(k), dl = deloadOn(k);
+  sheet(`<h3>Ta séance d'aujourd'hui</h3><p class="sm mut" style="margin:-6px 2px 14px">${ag.pd ? `<b style="color:var(--ink)">${esc(ag.pd.name)}</b>. ` : ""}Je recale ta journée en fonction : repas, et suite de la semaine.</p>
+  <div class="lbl" style="margin:0 2px 8px">Heure de la séance</div>
+  <div class="row" style="gap:8px"><input type="time" id="adT" class="tin" value="${tt?.t || ""}" aria-label="Heure de la séance"><button class="cta soft sm" style="width:auto;padding:0 20px" data-act="setTime">OK</button></div>
+  <div style="height:18px"></div><div class="lbl" style="margin:0 2px 8px">Intensité</div>
+  ${dl ? `${note("info", `Semaine allégée de ton plan jusqu'au ${shortDate(rangeAt(S.deload, S.deloads, k).to)} : une série de moins partout.`)}<div style="height:8px"></div><button class="btn" data-act="stopDeload">Arrêter la semaine allégée</button>` : `<div class="seg" role="radiogroup" aria-label="Intensité">${[["normal", "Normale"], ["prudent", "Prudente"], ["light", "Allégée"]].map(([m, l]) => `<button class="${sm.m === m ? "on" : ""}" role="radio" aria-checked="${sm.m === m}" data-act="setMode" data-m="${m}">${l}</button>`).join("")}</div>
+  <p class="xs mut" style="margin:8px 2px 0;line-height:1.4">Prudente : charges habituelles, tu gardes ta réserve, pas de record. Allégée : une série de moins partout.${sm.auto ? " Ta montre conseille prudente aujourd'hui." : ""}</p>`}
+  <div style="height:18px"></div><div class="lbl" style="margin:0 2px 8px">Pas de séance aujourd'hui</div>
+  <div class="btns">${["malade", "blesse", "indispo", "ferme", "repos"].map(r => `<button class="btn" data-act="dayOff" data-r="${r}">${cap(OFFW[r])}</button>`).join("")}</div>
+  ${ag.pd ? `<p class="xs mut" style="margin:10px 2px 0;line-height:1.4">${esc(ag.pd.name)} passe au prochain jour d'entraînement et la suite se décale : la règle de ton plan.</p>` : ""}`);
 }
 function checkpointPopup() {
   if (locked || PLAN.demo) return;
   const t = today(), mon = monday(t), mo = t.slice(0, 7), seen = S.seen || (S.seen = {});
   if (!seen.w) { seen.w = mon; seen.m = mo; save(); return; }
-  let show = null;
-  if (seen.m < mo) { const P = periodOf("m", 1); if (allKeys().some(k => k >= P.from && k <= P.to)) show = ["m", 1]; seen.m = mo; }
-  if (seen.w < mon) { const P = periodOf("w", 1); if (!show && allKeys().some(k => k >= P.from && k <= P.to)) show = ["w", 1]; seen.w = mon; }
-  save();
-  if (show) { S.ui.bil = show[0]; S.ui.boff = show[1];
-    sheet(`<h3>${show[0] === "m" ? "Bilan du mois" : "Bilan de la semaine"}</h3>${bilanHTML(show[0], show[1])}<div style="height:12px"></div><button class="cta acc sm" data-act="bilan" data-b="${show[0]}" data-go="1">Voir dans Suivi</button>`);
-    confetti(); }
+  const has = kind => { const P = periodOf(kind, 1); return allKeys().some(k => k >= P.from && k <= P.to); };
+  // Un mois qui commence un lundi : les deux bilans, sans en perdre un.
+  const m = seen.m < mo && has("m"), w = seen.w < mon && has("w"); seen.m = mo; seen.w = mon; save();
+  if (!m && !w) return;
+  const kind = w ? "w" : "m", D = decide(); S.ui.bil = kind; S.ui.boff = 1;
+  sheet(`<h3>${w ? "Bilan de la semaine" : "Bilan du mois"}</h3>${bilanHTML(kind, 1)}
+    ${w ? `<div class="lbl" style="margin:14px 0 6px">Pour cette semaine</div>${note(D.kind, `<b>${esc(D.do)}</b>${D.why ? `<br><span class="xs">${esc(D.why)}</span>` : ""}`)}${D.verdict === "adjust" ? `<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">${D.action.type === "remove" ? "Revenir au plan de base" : "Appliquer au plan"}</button>` : ""}` : ""}
+    <div style="height:12px"></div><button class="cta ${w && D.verdict === "adjust" ? "soft" : "acc"} sm" data-act="bilan" data-b="${kind}" data-off="1" data-go="1">Voir dans Suivi</button>
+    ${m && w ? `<div style="height:8px"></div><button class="cta soft sm" data-act="bilan" data-b="m" data-off="1" data-go="1">Et le bilan du mois</button>` : ""}`);
+  confetti();
 }
 
 /* ================= Vues ================= */
@@ -866,9 +1145,9 @@ const greet = () => { const h = new Date().getHours(); return h >= DAY_START && 
 function streakPill() { const st = streak(); return `<button class="streakp ${st.n ? "on" : ""}" data-act="bilan" data-b="w" aria-label="Série : ${plural(st.n, "jour validé", "jours validés")} d'affilée">${I.flame}<span class="num">${st.n}</span></button>`; }
 function levelChip() { const lv = level(); return `<span class="chip lv" title="${int(lv.xp - lv.lo)} / ${int(lv.hi - lv.lo)} XP">Niv. ${lv.n} · ${esc(lv.title)}<i><b style="width:${Math.max(4, Math.round(lv.pct * 100))}%"></b></i></span>`; }
 function weekStrip(k) {
-  const t = today(), mon = addDays(k, -((dOf(k).getDay() + 6) % 7)), L = ["L", "M", "M", "J", "V", "S", "D"];
-  return `<div class="week">${L.map((l, i) => { const dk = addDays(mon, i), planned = progDays().some(x => x.dow === dow(dk));
-    return `<button class="wd ${dk === k ? "today" : ""} ${dk === t && dk !== k ? "now" : ""} ${peek(dk).workout ? "done" : planned ? "plan" : ""}" data-act="pickDay" data-k="${dk}" ${dk > t ? "disabled" : ""} aria-label="${longDate(dk)}">${l}<b>${dOf(dk).getDate()}</b><i></i></button>`; }).join("")}</div>`;
+  const t = today(), mon = monday(k), L = ["L", "M", "M", "J", "V", "S", "D"], C = { done: ["done", "séance faite"], train: ["plan", "séance prévue"], missed: ["miss", "séance pas faite"], off: ["off", "repos"] };
+  return `<div class="week">${L.map((l, i) => { const dk = addDays(mon, i), c = C[agenda(dk).type] || ["", "repos"];
+    return `<button class="wd ${dk === k ? "today" : ""} ${dk === t && dk !== k ? "now" : ""} ${c[0]}" data-act="pickDay" data-k="${dk}" ${dk > t ? "disabled" : ""} aria-label="${longDate(dk)}, ${c[1]}">${l}<b>${dOf(dk).getDate()}</b><i></i></button>`; }).join("")}</div>`;
 }
 function dayBar(k, week = false) {
   const p = k !== today(), h = new Date().getHours();
@@ -888,15 +1167,30 @@ function sessionHero(k) {
     return `<div class="card hero live"><div class="lbl">Séance restée ouverte · ${shortDate(a.k)}</div><h3>${esc(a.name)}</h3><p class="sm" style="margin:-4px 0 14px;color:#fff;opacity:.92">${n ? `${plural(n, "série")} notée${n > 1 ? "s" : ""}. Termine-la : elle s'arrête à ta dernière série, pas maintenant.` : "Aucune série notée."}</p>
       <div class="row" style="gap:8px">${n ? `<button class="cta" data-act="finish">${I.check} Terminer</button>` : ""}<button class="cta soft${n ? " sm" : ""}" data-act="go" data-t="gym">Reprendre</button></div><button class="cta sm" style="background:none;color:var(--mut);margin-top:6px" data-act="cancelWorkout">Abandonner la séance</button></div>`; }
   if (a) { const n = sum(a.exs, e => e.sets.filter(s => s.done).length), t = sum(a.exs, e => e.sets.length), after = a.edit || a.late;
-    return `<div class="card hero live"><div class="lbl">${a.deload ? "Semaine allégée · " : ""}${after ? `${a.edit ? "Correction" : "Saisie"} en cours · ${shortDate(a.k)}` : `Séance en cours · <span id="elapsed2">${mmss((Date.now() - a.start) / 1000)}</span>`}</div><h3>${esc(a.name)}</h3><div class="chips"><span class="chip ghost">${n}/${t} séries</span></div><button class="cta" data-act="go" data-t="gym">${I.play} Reprendre</button></div>`; }
-  const s = sessionFor(k); if (!s.pd) return "";
-  if (s.done) { const w = peek(k).workout;
-    return `<div class="card hero done"><div class="lbl">${p ? "Séance faite ce jour-là ✓" : "Séance faite ✓"}</div><h3>${esc(s.pd.name)}</h3><div class="chips"><span class="chip ok">${small(I.check, 14)} ${w.sets} séries</span><span class="chip">${int(w.volume)} kg</span>${w.start && w.end ? `<span class="chip">${Math.max(1, Math.round((w.end - w.start) / 60000))} min</span>` : ""}</div>
+    return `<div class="card hero live"><div class="lbl">${a.deload ? "Semaine allégée · " : a.light ? "Séance allégée · " : ""}${after ? `${a.edit ? "Correction" : "Saisie"} en cours · ${shortDate(a.k)}` : `Séance en cours · <span id="elapsed2">${mmss((Date.now() - a.start) / 1000)}</span>`}</div><h3>${esc(a.name)}</h3><div class="chips"><span class="chip ghost">${n}/${t} séries</span></div><button class="cta" data-act="go" data-t="gym">${I.play} Reprendre</button></div>`; }
+  const ag = agenda(k), pd = ag.pd, nx = ag.next;
+  if (ag.type === "done" && pd) { const w = peek(k).workout;
+    return `<div class="card hero done"><div class="lbl">${p ? "Séance faite ce jour-là ✓" : "Séance faite ✓"}</div><h3>${esc(pd.name)}</h3><div class="chips"><span class="chip ok">${small(I.check, 14)} ${w.sets} séries</span><span class="chip">${int(w.volume)} kg</span>${w.start && w.end ? `<span class="chip">${Math.max(1, Math.round((w.end - w.start) / 60000))} min</span>` : ""}</div>
       <div class="row" style="gap:8px">${!p && S.lastSummary?.k === k ? `<button class="cta soft sm" data-act="lastSummary">Voir le bilan</button>` : ""}<button class="cta soft sm" data-act="reopen">Corriger la séance</button></div></div>`; }
-  const meta = `<div class="chips"><span class="chip ghost">${plural(s.pd.exercises.length, "exercice")}</span><span class="chip ghost">${totalSets(s.pd, k)} séries</span>${s.pd.duration ? `<span class="chip ghost">${esc(s.pd.duration)}</span>` : ""}</div>`;
-  if (p) return `<div class="card hero ${s.rest ? "rest" : ""}"><div class="lbl">${s.rest ? "Jour de repos ce jour-là" : "Séance prévue ce jour-là"}</div><h3>${s.rest ? "Rien de noté." : esc(s.pd.name)}</h3><p class="sm ${s.rest ? "mut" : ""}" style="margin:-4px 0 14px;${s.rest ? "" : "color:#fff;opacity:.92"}">Tu l'as faite et pas notée ? Note tes séries maintenant, sans chrono.</p><button class="cta ${s.rest ? "soft sm" : ""}" data-act="go" data-t="gym">${I.plus} Noter une séance</button></div>`;
-  if (s.rest) return `<div class="card hero rest"><div class="lbl">Jour de repos</div><h3>Récupère.</h3><p class="mut sm" style="margin:-4px 0 14px">Prochaine séance : <b style="color:var(--ink)">${esc(s.pd.name)}</b>. Les muscles grandissent maintenant.</p><button class="cta soft sm" data-act="start" data-id="${s.pd.id}">La faire quand même</button></div>`;
-  return `<div class="card hero"><div class="lbl">${deloadOn(k) ? "Semaine allégée · une série de moins" : "Séance du jour"}</div><h3>${esc(s.pd.name)}</h3>${meta}<button class="cta" data-act="start" data-id="${s.pd.id}">${I.play} Commencer</button></div>`;
+  if (p) {
+    if (ag.type === "off") return `<div class="card hero rest"><div class="lbl">Repos ce jour-là · ${esc(offTxt(ag.why))}</div><h3>Pas de séance.</h3><p class="sm mut" style="margin:-4px 0 14px">Tu t'es entraîné finalement ? Note ta séance, sans chrono.</p><div class="row" style="gap:8px"><button class="cta soft sm" data-act="go" data-t="gym">${I.plus} Noter une séance</button><button class="cta soft sm" data-act="dayOn">Enlever le repos</button></div></div>`;
+    const miss = ag.type === "missed" && pd;
+    return `<div class="card hero ${miss ? "" : "rest"}"><div class="lbl">${miss ? "Séance prévue ce jour-là · pas notée" : "Jour de repos ce jour-là"}</div><h3>${miss ? esc(pd.name) : "Rien de noté."}</h3><p class="sm ${miss ? "" : "mut"}" style="margin:-4px 0 14px;${miss ? "color:#fff;opacity:.92" : ""}">Tu l'as faite et pas notée ? Note tes séries maintenant, sans chrono.${miss ? " Pas faite ? Elle reste à faire : la suite s'est décalée d'un jour." : ""}</p>
+      <div class="row" style="gap:8px"><button class="cta ${miss ? "sm" : "soft sm"}" data-act="go" data-t="gym">${I.plus} Noter une séance</button>${miss ? `<button class="cta soft sm" data-act="offPast">J'étais en repos</button>` : ""}</div></div>`;
+  }
+  if (ag.type === "off") return `<div class="card hero rest"><div class="lbl">Repos · ${esc(offTxt(ag.why))}</div><h3>${/malade|blesse/.test(ag.why) ? "Soigne-toi." : "Pas de séance."}</h3><p class="mut sm" style="margin:-4px 0 14px">${nx ? `<b style="color:var(--ink)">${esc(nx.pd.name)}</b> passe à ${dayName(nx.k)}, la suite se décale. ` : ""}Tes repas sont ceux d'un jour de repos.</p><button class="cta soft sm" data-act="dayOn">Finalement, je m'entraîne</button></div>`;
+  if (ag.type === "rest" || !pd) { const mk = ag.makeup;
+    return `<div class="card hero rest"><div class="lbl">Jour de repos</div><h3>Récupère.</h3><p class="mut sm" style="margin:-4px 0 14px">${nx ? `Prochaine séance : <b style="color:var(--ink)">${esc(nx.pd.name)}</b>, ${dayName(nx.k)}. ` : ""}Les muscles grandissent maintenant.</p>
+      ${mk && nx ? `${note("info", `Tu as ${ag.behind > 1 ? `${ag.behind} séances` : "une séance"} de retard sur ta semaine. Tu peux rattraper <b>${esc(mk.name)}</b> aujourd'hui, ou la garder pour ${dayName(nx.k)} : la suite reste décalée${ag.behind > 1 ? "" : " d'un jour"}.`)}<div style="height:12px"></div><div class="row" style="gap:8px"><button class="cta acc sm" data-act="start" data-id="${mk.id}">Rattraper aujourd'hui</button><button class="cta soft sm" data-act="noMakeup">Non, ${dayName(nx.k)}</button></div>`
+      : nx ? `<button class="cta soft sm" data-act="start" data-id="${nx.pd.id}">La faire quand même</button>` : ""}</div>`; }
+  const sm = sessMode(k), tt = trainTime(k), nat = natural(k), lines = [];
+  if (ag.shifted && nat) lines.push(`Décalée : <b>${esc(pd.name)}</b> reste à faire avant ${esc(nat.name)}. Ton plan : une séance ratée prend la place de la suivante.`);
+  if (ag.ahead && nat) lines.push(`En avance ${ag.ahead > 1 ? `de ${ag.ahead} séances` : "d'une séance"} : <b>${esc(pd.name)}</b> aujourd'hui au lieu de ${esc(nat.name)}, ta séance en plus a fait avancer la suite.`);
+  if (sm.m === "prudent") lines.push(`Séance prudente${sm.why ? ` (${esc(sm.why)})` : ""} : charges habituelles, garde ta réserve, pas de record aujourd'hui.`);
+  if (sm.m === "light" && !deloadOn(k)) lines.push(`Une série de moins partout${sm.why ? ` (${esc(sm.why)})` : ""}, mêmes charges.`);
+  for (const c of consOn(k)) { const hit = pd.exercises.filter(e => c.ex.includes(e.name)); if (hit.length) lines.push(`${esc(c.text)} : ${hit.map(e => e.alt ? `${esc(e.name)} → <b>${esc(e.alt)}</b>` : `${esc(e.name)} à éviter`).join(", ")}${c.until ? ` (jusqu'au ${shortDate(c.until)})` : ""}.`); }
+  const meta = `<div class="chips"><span class="chip ghost">${plural(pd.exercises.length, "exercice")}</span><span class="chip ghost">${totalSets(pd, k)} séries</span>${pd.duration ? `<span class="chip ghost">${esc(pd.duration)}</span>` : ""}${tt ? `<span class="chip ghost">${small(I.clock, 13)} ${tt.src === "learn" ? "vers " : ""}${hmTxt(tt.t)}</span>` : ""}</div>`;
+  return `<div class="card hero"><div class="lbl">${deloadOn(k) ? "Semaine allégée · une série de moins" : sm.m === "light" ? "Séance allégée" : sm.m === "prudent" ? "Séance du jour · prudente" : "Séance du jour"}</div><h3>${esc(pd.name)}</h3>${meta}${lines.map(l => `<p class="herop">${l}</p>`).join("")}<button class="cta" data-act="start" data-id="${pd.id}">${I.play} Commencer</button><button class="herolink" data-act="adaptSheet">Autre heure, allégée ou repos</button></div>`;
 }
 function mealInput(big) {
   const ai = !!Host.sample, p = past();
@@ -931,22 +1225,36 @@ function dayHero(k) {
   return `<div class="card dayh" id="dayHero"><div class="rw"><button class="rbtn" data-act="bilan" data-b="d" aria-label="Score ${p ? "de ce jour" : "du jour"} : ${sc.total} sur 100. Voir le détail">${rings(R, 136, 11, 3, `<span class="num">${sc.total}</span><small>score</small>`)}</button>
     <div class="leg">${leg}<div class="rest">${rest}</div></div></div>${todo}</div>`;
 }
-// Le prochain repas du plan, et ceux déjà passés pas encore cochés : un toucher sur « Mangé », sans changer d'onglet.
-function nextMealCard(k) {
+// Ta journée : ce qui vient, dans l'ordre (repas du jour, ajustés si besoin ; séance ; coucher), et les repas passés à confirmer.
+// Un toucher sur « Mangé » ou « Sauté » : la suite se recalcule aussitôt.
+function dayCard(k) {
   if (k !== today()) return "";
-  const dp = dayPlan(k), d = peek(k), now = nowMin(), left = dp.kcal - macros(d.meals).kcal, eaten = id => d.meals.some(z => z.planId === id);
-  const x = left > 0 ? dp.meals.find(y => !eaten(y.id) && hm(y.time) + 90 >= now) : null, missed = left > 300 ? dp.meals.filter(y => !eaten(y.id) && hm(y.time) + 90 < now) : [];
-  if (!x && !missed.length) return "";
-  return `<div class="card tight nextm">${x ? `<div class="row" style="gap:12px"><span class="ic2">${I.clock}</span><div class="grow"><div class="lbl">Prochain repas · ${hmTxt(x.time)}</div><div class="b">${esc(x.slot)} <span class="num mut" style="font-size:15px;font-weight:600">· ${int(x.kcal)} kcal · ${fmt(x.p, 0)} g P</span></div></div><button class="btn main" data-act="eatPlan" data-id="${x.id}">${I.check} Mangé</button></div>
-    <div class="items">${esc(x.items)}${x.adj ? `<br><b style="color:var(--info)">${x.adj.map(esc).join(" · ")}</b>` : ""}</div>` : ""}
-    ${missed.length ? `<div class="${x ? "todo" : "row"}" style="${x ? "" : "flex-wrap:wrap;gap:6px"}"><span class="tl" style="width:100%;font-size:12.5px;font-weight:700;color:var(--mut)">Déjà mangé ? Coche :</span>${missed.map(y => `<button class="pill" data-act="eatPlan" data-id="${y.id}">${small(I.check, 14)}${esc(y.slot)} · ${hmTxt(y.time)}</button>`).join("")}</div>` : ""}</div>`;
+  const L = liveMeals(k), st = mealSt(k), ag = agenda(k), d = peek(k), now = nowMin(), it = [];
+  for (const m of L.meals) if (!st.done(m.id) && !st.skip.has(m.id) && tOrd(m.time) + 90 >= now) it.push({ t: tOrd(m.time), m });
+  const w = ag.type === "train" && !d.workout && !S.active ? sessWin(k) : null; if (w && w.e > now) it.push({ t: w.s, w, pd: ag.pd });
+  const bed = S.prefs.bed ? { t: S.prefs.bed, src: "pref" } : garBed(addDays(k, -1)) ? { t: garBed(addDays(k, -1)).avg, src: "gar" } : null;
+  if (bed && tOrd(bed.t) > now - 30) it.push({ t: tOrd(bed.t), bed });
+  it.sort((a, b) => a.t - b.t);
+  const missed = L.meals.filter(m => !st.done(m.id) && !st.skip.has(m.id) && tOrd(m.time) + 90 < now);
+  if (!it.length && !missed.length) return "";
+  const x = it[0], rest = it.slice(1, 4), post = m => m.post && dayPlan(k).trains;
+  const what = m => `${esc(m.slot)}${post(m) ? ` <span class="chip warn sm">après la salle</span>` : ""}`;
+  let head = "";
+  if (x?.m) { const m = x.m;
+    head = `<div class="row" style="gap:12px"><span class="ic2">${I.clock}</span><div class="grow"><div class="lbl">${hmTxt(m.time)} · ${inTxt(x.t - now)}</div><div class="b">${what(m)}</div></div><button class="btn main" data-act="eatPlan" data-id="${m.id}">${I.check} Mangé</button></div>
+    <div class="items">${esc(m.items)}${m.live ? `<br><b style="color:var(--info)">Ajusté : ${m.live.map(c => esc(chgTxt(c))).join(", ")}</b>` : ""}${m.byGym ? `<br>Décalé après ta séance (prévu ${hmTxt(m.moved)}).` : ""}<br><span class="num" style="color:var(--ink);font-size:15px">${int(m.kcal)} kcal · ${fmt(m.p, 0)} g P</span></div>`; }
+  else if (x?.w) head = `<div class="row" style="gap:12px"><span class="ic2">${I.gym}</span><div class="grow"><div class="lbl">${hmTxt(hmOfMin(x.t))} · ${inTxt(x.t - now)}</div><div class="b">Séance · ${esc(x.pd.name)}</div><div class="xs mut" style="margin-top:2px">${durMin(x.pd)} min${x.w.src === "learn" ? " · ton heure habituelle" : ""}</div></div></div>`;
+  else if (x?.bed) head = `<div class="row" style="gap:12px"><span class="ic2">${I.moon}</span><div class="grow"><div class="lbl">${hmTxt(x.bed.t)} · ${inTxt(x.t - now)}</div><div class="b">Coucher</div><div class="xs mut" style="margin-top:2px">${x.bed.src === "pref" ? "Ton heure fixe." : "Ta moyenne sur 7 nuits (montre)."}</div></div></div>`;
+  const rows = rest.map(y => `<div class="tlr"><span class="tm">${hmTxt(y.m ? y.m.time : y.bed ? y.bed.t : hmOfMin(y.t))}</span><span class="grow">${y.m ? `${what(y.m)}${y.m.live ? ' <span class="xs" style="color:var(--info)">ajusté</span>' : ""}` : y.w ? `<b>Séance</b> · ${esc(y.pd.name)}` : "Coucher"}</span><span class="xs mut">${y.m ? int(y.m.kcal) + " kcal" : y.w ? durMin(y.pd) + " min" : ""}</span></div>`).join("");
+  const miss = missed.slice(0, 2).map(m => `<div class="tlr miss"><span class="tm">${hmTxt(m.time)}</span><span class="grow">${esc(m.slot)} <span class="xs mut">· pas coché</span></span><button class="btn sm2 main" data-act="eatPlan" data-id="${m.id}">Mangé</button><button class="btn sm2" data-act="skipMeal" data-id="${m.id}">Sauté</button></div>`).join("");
+  return `<div class="card tight nextm" id="dayCard"><div class="lbl" style="margin-bottom:${head ? 10 : 6}px">Ta journée · ${ag.type === "train" || ag.type === "done" ? "séance" : ag.type === "off" ? "repos imprévu" : "repos"}</div>${head}${rows ? `<div class="tl2">${rows}</div>` : ""}${miss ? `<div class="tl2 mt">${miss}</div>` : ""}</div>`;
 }
 function viewToday() {
   const k = cur(), p = past(), d = peek(k), tips = foodTips(k).filter(t => p || !["next", "missed", "prot"].includes(t.id)), rem = p ? [] : PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
   const adv = S.ui.advice?.k === k ? S.ui.advice.t : "";
   return header(p ? "Correction" : greet(), p ? "Jour passé" : PLAN.owner ? esc(PLAN.owner) : "Aujourd'hui", phaseChip(k) + (p ? "" : levelChip()), p ? "" : streakPill()) + fullCard() + (p ? "" : installCard()) + dayBar(k, true) + sessionHero(k) + dayHero(k) + (p ? "" : backupCard()) + `
   ${Host.note ? note("warn", esc(Host.note)) + '<div style="height:12px"></div>' : ""}
-  ${nextMealCard(k)}
+  ${dayCard(k)}${p ? "" : todayDecision()}
   ${adv ? note("ai", esc(adv)) : ""}${tips.slice(0, 2).map(t => note(t.k, t.t)).join("")}
   <div style="height:12px"></div>${Host.sample?.api ? coachCard(k) : mealInput(false)}
   ${garTodayCard(k)}
@@ -988,8 +1296,9 @@ function coachCard(k) {
 function viewGym() {
   if (S.active) return viewLive();
   const k = cur(), p = past(), s = sessionFor(k), nextId = !s.done ? s.pd?.id : null, wd = dOf(k).toLocaleDateString("fr-FR", { weekday: "long" });
-  if (s.done) return header(esc(PLAN.program.name), "Séances") + dayBar(k) + sessionHero(k) + (p ? "" : `<p class="sm mut" style="margin:0 4px 14px">Séance du jour faite. La suivante apparaît demain.</p>`) + (S.lastSummary && !p ? `<button class="cta soft sm" data-act="lastSummary">Revoir la dernière séance</button>` : "");
-  return header(esc(PLAN.program.name), "Séances") + dayBar(k) + (p ? note("info", `Choisis la séance faite ce ${wd}, puis touche ✓ sur chaque série. Pas de chrono, pas de repos : juste la saisie.`) + '<div style="height:12px"></div>' : "") + progDays().map(pd => {
+  if (s.done) { const nx = p ? null : Object.entries(projection()).find(([x, a]) => x > k && a.type === "train");
+    return header(esc(PLAN.program.name), "Séances") + dayBar(k) + sessionHero(k) + (p ? "" : `<p class="sm mut" style="margin:0 4px 14px">Séance du jour faite.${nx ? ` Prochaine : <b style="color:var(--ink)">${esc(nx[1].pd.name)}</b>, ${dayName(nx[0])}.` : ""}</p>${weekCard(k)}`) + (S.lastSummary && !p ? `<button class="cta soft sm" data-act="lastSummary">Revoir la dernière séance</button>` : ""); }
+  return header(esc(PLAN.program.name), "Séances") + dayBar(k) + (p ? note("info", `Choisis la séance faite ce ${wd}, puis touche ✓ sur chaque série. Pas de chrono, pas de repos : juste la saisie.`) + '<div style="height:12px"></div>' : weekCard(k)) + progDays().map(pd => {
     const isNext = pd.id === nextId, open = openDay === pd.id || (openDay == null && isNext);
     return `<div class="card day ${isNext ? "next" : ""}"><button class="head" style="width:100%" data-act="openDay" data-id="${pd.id}"><span class="dnum"><b>${["D", "L", "M", "M", "J", "V", "S"][pd.dow] ?? "•"}</b><span>${["dim", "lun", "mar", "mer", "jeu", "ven", "sam"][pd.dow] || ""}</span></span>
       <span class="grow" style="text-align:left"><span class="t" style="display:block">${esc(pd.name)}</span><span class="sm mut">${plural(pd.exercises.length, "exercice")} · ${totalSets(pd, k)} séries${pd.duration ? " · " + esc(pd.duration) : ""}</span></span>${isNext ? `<span class="chip acc">${p ? "Prévue" : "À faire"}</span>` : ""}</button>
@@ -997,6 +1306,13 @@ function viewGym() {
       <div style="height:12px"></div><button class="cta ${isNext ? "acc" : "soft"} sm" data-act="start" data-id="${pd.id}">${p ? `${I.plus} Noter ${esc(pd.short || pd.name).toLowerCase()} du ${wd}` : `${I.play} Démarrer ${esc(pd.short || pd.name).toLowerCase()}`}</button>` : ""}</div>`;
   }).join("") + `<details class="card"><summary class="row"><span class="grow b">${I.book.replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px;margin-right:8px"')}Les règles de ton coach</span><span class="mut">+</span></summary><div style="margin-top:10px">${PLAN.program.rules.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</div></details>
   ${S.lastSummary ? `<button class="cta soft sm" data-act="lastSummary">Revoir la dernière séance</button>` : ""}`;
+}
+// Ta semaine : la séance de chaque jour telle qu'elle est vraiment (faite, prévue, décalée, pas faite, repos).
+function weekCard(k) {
+  const mon = monday(k), t = today(), W = ["lun", "mar", "mer", "jeu", "ven", "sam", "dim"];
+  return `<div class="card tight wk"><div class="lbl" style="margin-bottom:4px">Ta semaine</div>${W.map((w, i) => { const dk = addDays(mon, i), a = agenda(dk), has = ["done", "train", "missed"].includes(a.type) && a.pd;
+    const st = a.type === "done" ? `<span class="chip ok sm">${small(I.check, 13)} faite</span>` : a.type === "missed" ? '<span class="chip warn sm">pas faite</span>' : a.type === "off" ? `<span class="chip sm">${esc(offTxt(a.why))}</span>` : a.type === "train" ? (dk === t ? '<span class="chip acc sm">aujourd\'hui</span>' : a.shifted ? '<span class="chip sm">décalée</span>' : a.ahead ? '<span class="chip sm">en avance</span>' : "") : a.makeup && dk >= t ? '<span class="chip sm">rattrapage possible</span>' : "";
+    return `<div class="wrow ${dk === t ? "now" : ""} ${has ? "" : "rest"}"><span class="wdn">${w} <b>${dOf(dk).getDate()}</b></span><span class="grow">${has ? esc(a.pd.name) : "Repos"}</span>${st}</div>`; }).join("")}</div>`;
 }
 function viewLive() {
   const a = S.active, ci = curIndex(), done = sum(a.exs, e => e.sets.filter(s => s.done).length), tot = sum(a.exs, e => e.sets.length), after = a.edit || a.late;
@@ -1021,6 +1337,7 @@ function exCard(e, ei, open) {
   return `<div class="card ex cur"><div class="row" style="align-items:flex-start"><span class="idx">${ei + 1}</span><div class="grow"><div class="name">${esc(name)}</div><div class="sm mut" style="margin-top:2px">${esc(t.muscle)}${b ? ` · record ${fmt(b.kg)} × ${b.reps}` : ""}</div></div></div>
     <div class="tags"><span class="chip">${scheme}</span>${t.rir ? `<span class="chip">Réserve ${esc(t.rir)}</span>` : ""}<span class="chip">${I.clock}${restTxt(t.rest)}</span>${t.perHand ? '<span class="chip">kg par main</span>' : ""}</div>
     ${t.cue ? `<div class="cue">${esc(t.cue)}</div>` : ""}
+    ${e.why ? `<div class="coachtip" style="background:#FFB02014;border-color:#FFB02033">${I.warn}<div>${e.useAlt ? `À la place de ${esc(e.name)} : ${esc(e.why)}.` : `${esc(e.why)} : évite-le aujourd'hui. S'il tire, passe à l'exercice suivant.`}</div></div>` : ""}
     ${tip ? `<div class="coachtip">${I.spark}<div>${esc(tip)}</div></div>` : ""}
     <div class="grid ghead"><span>Série</span><span>Avant</span><span>kg</span><span>${u === "s" ? "Sec." : "Reps"}</span><span></span></div>
     ${e.sets.map((s, si) => { const p = prev?.sets[si]; return `<div class="grid srow ${s.done ? "done" : ""} ${s.pr ? "pr" : ""}"><span class="sn">${si + 1}<small>${rangeTxt(s.min, s.max)}</small></span><span class="prev">${p ? `${fmt(p.kg)}×${p.reps}` : "—"}</span>
@@ -1037,10 +1354,10 @@ function restHTML() {
   return `<div class="restbar" role="timer">${ring(1 - left / r.total, "#7DA2FF", 48, 5, "", "#ffffff14")}<div class="grow"><div class="xs mut b">Repos</div><div class="rt" id="restT">${mmss(left)}</div></div><button class="round" data-act="addRest" data-n="-15">−15</button><button class="round" data-act="addRest" data-n="15">+15</button><button class="round" data-act="skipRest">Passer</button></div>`;
 }
 function viewFood() {
-  const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal, now = p ? -1e4 : nowMin();
+  const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal, now = p ? 1e5 : nowMin();
   const mode = S.ui.kcal || "left", tips = foodTips(k).filter(t => t.id !== "next"); // le plan du jour, juste en dessous, montre déjà le prochain repas
-  const eatenBy = id => d.meals.find(x => x.planId === id);
-  const nextId = p ? null : dp.meals.find(x => !eatenBy(x.id) && hm(x.time) + 90 >= now)?.id;
+  const L = p ? { meals: dp.meals } : liveMeals(k), st = mealSt(k), eatenBy = id => st.by.get(id);
+  const nextId = p ? null : L.meals.find(x => !st.done(x.id) && !st.skip.has(x.id) && tOrd(x.time) + 90 >= now)?.id;
   const cheat = PLAN.nutrition.cheat;
   return header(esc(dp.name), "Repas", phaseChip(k)) + dayBar(k) + (refeedOn(k) ? note("info", `Semaine de récupération : journée à ${int(dp.kcal)} kcal jusqu'au ${shortDate(rangeAt(S.refeed, S.refeeds, k).to)}.`) + '<div style="height:12px"></div>' : "") + `
   <div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="bignum" style="${left < 0 && mode === "left" ? "color:var(--warn)" : ""}">${int(mode === "left" ? Math.abs(left) : m.kcal)}</div><div class="lbl" style="margin-top:6px">${mode === "left" ? (left >= 0 ? `kcal restantes sur ${int(dp.kcal)}` : "kcal au-dessus du plan") : `kcal mangées sur ${int(dp.kcal)}`}</div></div>
@@ -1050,11 +1367,13 @@ function viewFood() {
   ${mealInput(true)}
   <div class="quick">${["Café", "Créatine 5 g", "Pomme", "Banane", "Skyr 200 g", "Amandes 15 g", "Monster"].map(q => `<button class="pill" data-act="quick" data-q="${q}">${I.plus}${q}</button>`).join("")}</div>
   <h2>Ton coach</h2>${tips.slice(0, 4).map(t => note(t.k, t.t)).join("")}
-  <h2>${p ? "Plan de ce jour-là" : "Plan du jour"} <small>${int(dp.kcal)} kcal · ${dp.p} g P</small></h2>
-  <div class="timeline">${dp.meals.map(x => { const e = eatenBy(x.id), late = !e && hm(x.time) + 90 < now;
-    return `<div class="card meal ${e ? "eaten" : ""} ${x.id === nextId ? "nextm" : ""} ${late ? "late" : ""}"><div class="row"><span class="time">${hmTxt(x.time)}</span><span class="grow b">${esc(x.slot)}</span>${x.post && !e ? '<span class="chip warn">obligatoire</span>' : ""}${e ? `<span class="chip ok">${small(I.check, 14)} ${hmTxt(e.time)}</span>` : ""}</div>
-    <div class="items">${esc(e?.kind === "cheat" ? "À la place : " + cheat.label.toLowerCase() : e?.swap ? e.swap : x.items)}${x.adj ? `<br><b style="color:var(--info)">${x.adj.map(esc).join(" · ")}</b>` : ""}<br><span class="num" style="color:var(--ink);font-size:16px">${int(e ? e.kcal : x.kcal)} kcal · ${fmt(e ? e.prot : x.p, 0)} g P</span></div>
-    ${e ? "" : `<div class="btns"><button class="btn main" data-act="eatPlan" data-id="${x.id}">${I.check} Mangé</button>${PLAN.nutrition.swaps.some(s => s.meals.includes(x.id)) ? `<button class="btn" data-act="swapMeal" data-id="${x.id}">${I.swap} Remplacer</button>` : ""}${cheat && cheat.meal === x.id ? `<button class="btn" data-act="cheat" data-id="${x.id}">${esc(cheat.label)}</button>` : ""}</div>`}</div>`; }).join("")}</div>
+  <h2>${p ? "Plan de ce jour-là" : "Plan du jour"} <small>${dp.trains ? "séance" : "repos"} · ${int(dp.kcal)} kcal · ${dp.p} g P</small></h2>
+  <div class="timeline">${L.meals.map(x => { const e = eatenBy(x.id), cl = !e && st.claimed.get(x.id), sk = !e && !cl && st.skip.has(x.id), late = !e && !cl && !sk && tOrd(x.time) + 90 < now;
+    const why = [x.adj ? `<b style="color:var(--info)">${x.adj.map(esc).join(" · ")}</b>` : "", !e && !cl && x.live ? `<b style="color:var(--info)">Ajusté pour finir ta journée pile : ${x.live.map(c => esc(chgTxt(c))).join(", ")}</b>` : "",
+      x.byGym ? `Décalé après ta séance (prévu ${hmTxt(x.moved)}).` : x.byYou ? `Déplacé (prévu ${hmTxt(x.moved)}).` : ""].filter(Boolean).join("<br>");
+    return `<div class="card meal ${e || cl ? "eaten" : ""} ${sk ? "skip" : ""} ${x.id === nextId ? "nextm" : ""} ${late ? "late" : ""}"><div class="row"><span class="time">${hmTxt(x.time)}</span><span class="grow b">${esc(x.slot)}</span>${x.post && dp.trains && !e && !cl && !sk ? '<span class="chip warn">après la salle · obligatoire</span>' : ""}${e ? `<span class="chip ok">${small(I.check, 14)} ${hmTxt(e.time)}</span>` : cl ? `<span class="chip ok">${small(I.check, 14)} remplacé</span>` : sk ? '<span class="chip">sauté</span>' : ""}</div>
+    <div class="items">${cl ? `Noté à la place : ${esc(cl.name)} · ${hmTxt(cl.time)}` : esc(e?.kind === "cheat" ? "À la place : " + cheat.label.toLowerCase() : e?.swap ? e.swap : x.items)}${why ? `<br>${why}` : ""}<br><span class="num" style="color:var(--ink);font-size:16px">${int(e ? e.kcal : cl ? cl.kcal : x.kcal)} kcal · ${fmt(e ? e.prot : cl ? cl.prot : x.p, 0)} g P</span></div>
+    ${e ? "" : cl ? `<div class="btns"><button class="btn" data-act="notClaim" data-id="${cl.id}">C'était en plus</button></div>` : sk ? `<div class="btns"><button class="btn" data-act="unskip" data-id="${x.id}">Remettre</button></div>` : `<div class="btns"><button class="btn main" data-act="eatPlan" data-id="${x.id}">${I.check} Mangé</button>${PLAN.nutrition.swaps.some(s => s.meals.includes(x.id)) ? `<button class="btn" data-act="swapMeal" data-id="${x.id}">${I.swap} Remplacer</button>` : ""}${cheat && cheat.meal === x.id ? `<button class="btn" data-act="cheat" data-id="${x.id}">${esc(cheat.label)}</button>` : ""}<button class="btn" data-act="skipMeal" data-id="${x.id}">Sauté</button></div>`}</div>`; }).join("")}</div>
   ${dp.note ? `<p class="sm mut" style="margin:-2px 4px 6px">${esc(dp.note)}</p>` : ""}
   <h2>Journal <small>${plural(d.meals.length, "entrée")}</small></h2>
   <div class="list">${d.meals.length ? d.meals.slice().sort((a, b) => tOrd(a.time) - tOrd(b.time)).map(x => `<button class="log" data-act="editMeal" data-id="${x.id}"><span class="tm">${hmTxt(x.time) || "—"}</span><span class="grow"><span class="b" style="display:block">${esc(x.name)}${x.ecart ? ' <span class="chip warn" style="height:22px;padding:0 8px">écart</span>' : ""}</span><span class="sm mut">${int(x.kcal)} kcal · ${fmt(x.prot)} P · ${fmt(x.carbs)} G · ${fmt(x.fat)} L</span></span></button>`).join("") : `<div class="empty">Rien de noté. Coche un repas du plan ou écris ce que tu manges.</div>`}</div>
@@ -1062,7 +1381,7 @@ function viewFood() {
   <details class="card" style="margin-top:12px"><summary class="row"><span class="grow b">Les règles du plan</span><span class="mut">+</span></summary><div style="margin-top:10px">${PLAN.nutrition.rules.concat(PLAN.nutrition.supps || []).map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}${PLAN.nutrition.intro ? `<div class="rule mut">${esc(PLAN.nutrition.intro)}</div>` : ""}</div></details>`;
 }
 function viewTrack() {
-  const k = today(), A = analysis(), ws = S.weights.slice().sort((a, b) => a.d < b.d ? -1 : 1), last = ws[ws.length - 1];
+  const k = today(), ph = phaseNear(k), a0 = avg7(k), a1 = avg7(addDays(k, -7)), l1 = a0 != null && a1 != null ? a1 - a0 : null, ws = S.weights.slice().sort((a, b) => a.d < b.d ? -1 : 1), last = ws[ws.length - 1];
   const pts = ws.slice(-90).map(w => ({ d: w.d, v: w.kg }));
   const avgPts = pts.map(p => { const from = addDays(p.d, -6), arr = ws.filter(w => w.d >= from && w.d <= p.d); return { d: p.d, v: sum(arr, w => w.kg) / arr.length }; });
   const phs = PLAN.phases;
@@ -1070,8 +1389,8 @@ function viewTrack() {
   const names = [...new Set(Object.values(S.days).flatMap(d => d.sets.map(s => s.ex)))];
   statEx = names.includes(statEx) ? statEx : names[0] || null;
   const exPts = statEx ? history(statEx).map(h => ({ d: h.k, v: Math.max(...h.sets.map(s => s.kg)) })) : [];
-  const weeks = Array.from({ length: 8 }, (_, i) => { const mon = addDays(k, -((dOf(k).getDay() + 6) % 7) - 7 * (7 - i)); let v = 0, n = 0; for (let j = 0; j < 7; j++) { const dd = peek(addDays(mon, j)); v += sum(dd.sets, s => s.reps * s.kg); if (dd.workout) n++; } return { mon, v, n }; });
-  const tw = weeks[7], rule = A.rule, canApply = rule && rule.kcal && !S.adjust.some(x => x.text === rule.do && diffDays(x.d, k) < 7);
+  const weeks = Array.from({ length: 8 }, (_, i) => { const mon = addDays(k, -((dOf(k).getDay() + 6) % 7) - 7 * (7 - i)); let v = 0, n = 0; for (let j = 0; j < 7; j++) { const dd = peek(addDays(mon, j)); v += volOf(dd.sets); if (dd.workout) n++; } return { mon, v, n }; });
+  const tw = weeks[7];
   const tgt = weightTarget();
   const secs = [["bil", "Bilans"], ["corps", "Corps"], ["force", "Force"]].concat(garOn() && Object.keys(S.gar?.d || {}).length ? [["montre", "Montre"]] : []);
   const sec = secs.some(x => x[0] === S.ui.sec) ? S.ui.sec : "bil";
@@ -1081,20 +1400,18 @@ function viewTrack() {
   ${(PLAN.tracking.goals || []).map(g => `<div class="card"><div class="row" style="margin-bottom:6px"><span class="grow" style="font:800 22px var(--fd)">${esc(g.title)}</span><span class="chip">${diffDays(k, g.date) >= 0 ? `J-${diffDays(k, g.date)}` : "passé"}</span></div>${g.items.map(it => { const st = goalStatus(it); return `<div class="goal ${st.ok ? "ok" : ""}"><span class="gi">${I.check}</span><div class="grow"><div class="b sm">${esc(it.label)}</div><div class="xs mut">${esc(st.txt)}</div></div></div>`; }).join("")}</div>`).join("")}
   ${badgesCard()}`;
   else if (sec === "corps") out = `
-  ${phs.length > 1 ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Phase en cours</div><div class="b" style="font-size:19px">${esc(A.ph.name)}</div></div>${phaseChip(k)}</div>
+  ${phs.length > 1 ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Phase en cours</div><div class="b" style="font-size:19px">${esc(ph.name)}</div></div>${phaseChip(k)}</div>
     <div class="phases">${phs.map(p => { const len = diffDays(p.from, p.to) + 1, done = Math.min(1, Math.max(0, (diffDays(p.from, k) + 1) / len)); return `<div style="flex:${len}"><i style="transform:scaleX(${done})"></i></div>`; }).join("")}</div>
     <div class="phl">${phs.map(p => `<span>${esc(p.name)}<br><span class="mut2">${shortDate(p.from)}</span></span>`).join("")}</div>
-    <p class="sm mut" style="margin-top:12px">${esc(A.ph.desc)}</p></div>` : ""}
-  <div class="card"><div class="row" style="align-items:flex-start"><div class="grow"><div class="lbl">Poids · moyenne 7 jours</div><div class="bignum" style="font-size:52px">${A.a0 != null ? fmt(A.a0) : last ? fmt(last.kg) : "—"}<span class="sm mut b"> kg</span></div>
-    <div class="sm" style="margin-top:6px">${A.loss1 != null ? `<span style="color:${A.loss1 >= 0 ? "var(--ok)" : "var(--warn)"}" class="b">${A.loss1 >= 0 ? "−" : "+"}${fmt(Math.abs(A.loss1), 2)} kg</span> <span class="mut">vs la semaine d'avant</span>` : `<span class="mut">${last ? `Dernière pesée : ${fmt(last.kg)} kg le ${shortDate(last.d)}` : "Aucune pesée pour l'instant"}</span>`}</div></div>
+    <p class="sm mut" style="margin-top:12px">${esc(ph.desc)}</p></div>` : ""}
+  <div class="card"><div class="row" style="align-items:flex-start"><div class="grow"><div class="lbl">Poids · moyenne 7 jours</div><div class="bignum" style="font-size:52px">${a0 != null ? fmt(a0) : last ? fmt(last.kg) : "—"}<span class="sm mut b"> kg</span></div>
+    <div class="sm" style="margin-top:6px">${l1 != null ? `<span class="b">${kgTxt(l1)}</span> <span class="mut">vs les 7 jours d'avant</span>` : `<span class="mut">${last ? `Dernière pesée : ${fmt(last.kg)} kg le ${shortDate(last.d)}` : "Aucune pesée pour l'instant"}</span>`}</div></div>
     <button class="btn main" data-act="weight" data-today="1">${I.plus} Pesée</button></div>
     <div style="margin-top:14px">${lineChart(pts, { avg: avgPts, target: tgt })}</div>
     <p class="xs mut" style="margin-top:8px">${esc(PLAN.tracking.weigh)}</p>
     ${ws.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une pesée, en ajouter une oubliée +</summary><div class="list" style="margin-top:8px">${ws.slice(-14).reverse().map(w => `<button class="log" data-act="editWeight" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span>${w.src === "garmin" ? '<span class="xs mut">balance Garmin</span>' : ""}<span class="num" style="font-size:17px">${fmt(w.kg)} kg</span></button>`).join("")}</div><button class="btn" style="margin-top:8px" data-act="weight" data-today="1" data-other="1">${I.plus} Pesée d'un autre jour</button></details>` : ""}</div>
   ${adaptCard()}
-  ${rule ? `<div class="card"><div class="lbl" style="margin-bottom:8px">Ce que tu fais cette semaine</div>${note(rule.kcal ? "warn" : rule.wait ? "info" : "ok", esc(rule.do))}${canApply ? `<div style="height:10px"></div><button class="cta acc sm" data-act="applyAdj">Appliquer au plan</button>` : ""}
-    ${S.adjust.filter(x => x.phase === A.ph.id && !x.end).map(x => `<div class="row" style="margin-top:10px"><span class="sm grow">Actif depuis le ${shortDate(x.d)} : ${esc(x.text)}</span><button class="btn" data-act="rmAdj" data-id="${x.id}">Retirer</button></div>`).join("")}
-    ${(PLAN.tracking.manual || []).length ? `<details style="margin-top:12px"><summary class="sm b mut">Autres signaux à surveiller +</summary>${PLAN.tracking.manual.map(r => `<div class="rule"><b>${esc(r.t)}</b>${esc(r.d)}</div>`).join("")}</details>` : ""}</div>` : ""}
+  ${decisionCard(true)}
   ${PLAN.tracking.waist ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Tour de taille</div><div class="num" style="font-size:34px">${lw ? fmt(lw.cm) : "—"}<span class="sm mut b"> cm</span></div><div class="sm mut">${lw && pw ? `${lw.cm <= pw.cm ? "−" : "+"}${fmt(Math.abs(lw.cm - pw.cm))} cm depuis le ${shortDate(pw.d)}` : esc(PLAN.tracking.waist)}</div></div><button class="btn" data-act="waist" data-today="1">${I.plus} Mesure</button></div>
     ${wl.length ? `<details style="margin-top:10px"><summary class="sm b mut">Corriger une mesure +</summary><div class="list" style="margin-top:8px">${wl.slice(-8).reverse().map(w => `<button class="log" data-act="editWaist" data-d="${w.d}"><span class="grow b">${longDate(w.d)}</span><span class="num" style="font-size:17px">${fmt(w.cm)} cm</span></button>`).join("")}</div></details>` : ""}</div>` : ""}
   ${photosCard()}
@@ -1120,7 +1437,7 @@ function weightTarget() {
   return Math.max(g.floor || 0, sum(ref, w => w.kg) / ref.length + g.delta);
 }
 function goalStatus(it) {
-  if (it.type === "weight") { const t = weightTarget(), a0 = analysis().a0; return t ? { ok: a0 != null && a0 <= t + .2, txt: `Cible ${fmt(t)} kg · moyenne actuelle ${a0 != null ? fmt(a0) + " kg" : "—"}` } : { ok: false, txt: `Référence : tes pesées autour du ${shortDate(it.ref)}` }; }
+  if (it.type === "weight") { const t = weightTarget(), a0 = avg7(today()); return t ? { ok: a0 != null && a0 <= t + .2, txt: `Cible ${fmt(t)} kg · moyenne actuelle ${a0 != null ? fmt(a0) + " kg" : "—"}` } : { ok: false, txt: `Référence : tes pesées autour du ${shortDate(it.ref)}` }; }
   if (it.type === "lift") { const h = history(it.ex), okS = h.find(x => x.sets.filter(s => s.kg >= it.kg && s.reps >= it.reps).length >= it.sets), bb = best(it.ex); return { ok: !!okS, txt: okS ? `Atteint le ${shortDate(okS.k)}` : bb ? `Meilleur : ${fmt(bb.kg)} kg × ${bb.reps}` : "Pas encore fait" }; }
   if (it.type === "waist") { const wl = S.waist.slice().sort((a, b) => a.d < b.d ? -1 : 1); if (wl.length < 2) return { ok: false, txt: "Mesure le lundi pour suivre" };
     const l = wl[wl.length - 1];
@@ -1350,11 +1667,11 @@ function coachSheet() {
 }
 async function ask(q, extra = "") {
   if (!q || !Host.sample) return;
-  const k = today(), A = analysis();
+  const k = today(), a0 = avg7(k), D = decide();
   const recent = Object.keys(S.days).sort().slice(-7).map(x => { const d = S.days[x], m = macros(d.meals); return `${x} : ${int(m.kcal)} kcal, ${int(m.protein)} g P${d.workout ? ", séance " + d.workout.name : ""}`; }).join(" | ");
   await aiInto("askOut", `Tu es le coach sport et nutrition de l'utilisateur. Français, tutoiement, direct, concret, ${extra ? 180 : 120} mots maximum, pas de titre. Tu t'appuies sur son plan ci-dessous et tu ne contredis pas ses règles. Pas de conseil médical : en cas de symptôme, renvoie vers un médecin.
 ${planContext(k)}
-Poids moyen 7 j : ${A.a0 != null ? fmt(A.a0) + " kg" : "inconnu"}${A.loss1 != null ? `, variation ${fmt(-A.loss1, 2)} kg/sem` : ""}.
+Poids moyen 7 j : ${a0 != null ? fmt(a0) + " kg" : "inconnu"}. Décision de la semaine selon son plan : ${D.do} ${D.why}
 7 derniers jours : ${recent}${extra ? "\n" + extra : ""}
 Question : """${q.slice(0, 500)}"""`);
 }
@@ -1387,7 +1704,7 @@ const hmOfTs = ts => { const d = new Date(ts); return pad(d.getHours()) + ":" + 
 function coachSystem() {
   const P = PLAN, k0 = today(), fin = P.program.finishers || {};
   const prog = P.program.days.map(d => `- [${d.id}] ${d.name} : ${d.exercises.map(e => `${e.name}${e.alt ? ` (ou ${e.alt})` : ""} ${schemeOf(exSets(e, k0), e.unit)}${e.unit === "sec" ? "" : " reps"}${e.perHand ? ", kg par main" : ""}`).join(" ; ")}${d.finish?.length ? ` | fin : ${d.finish.join(", ")}` : ""}`).join("\n");
-  const food = Object.entries(P.nutrition.days).map(([id, n]) => `- ${n.name} (${id}) : ${n.kcal} kcal, ${n.p} g P, ${n.c} g G, ${n.f} g L\n${n.meals.map(m => `  [${m.id}] ${m.time} ${m.slot}${m.post ? " (après la salle, obligatoire)" : ""} : ${m.items} — ${m.kcal} kcal, ${m.p} g P`).join("\n")}`).join("\n");
+  const food = Object.entries(P.nutrition.days).map(([id, n]) => `- ${n.name} (${id}) : ${n.kcal} kcal, ${n.p} g P, ${n.c} g G, ${n.f} g L\n${n.meals.map(m => `  [${m.id}] ${m.time} ${m.slot}${m.post ? " (repas d'après séance les jours de séance : obligatoire)" : ""} : ${m.items} — ${m.kcal} kcal, ${m.p} g P`).join("\n")}`).join("\n");
   return `Tu es le coach sport et nutrition de ${P.owner || "l'utilisateur"}, dans son app Coach sur iPhone. Vous parlez dans une conversation qui continue : tu te souviens de ce qui a été dit plus haut et tu enchaînes logiquement, sans repartir de zéro.
 
 Comment tu réponds
@@ -1397,7 +1714,7 @@ Comment tu réponds
 
 Remplir l'app à sa place (le plus important)
 - Dès qu'il raconte ce qu'il a mangé, bu ou pris (créatine, café), sa séance, sa marche, ses pas, son poids, son tour de taille ou ses habitudes : tu le notes toi-même avec les outils, sans demander la permission. Il dicte souvent à la voix : devine le sens malgré les fautes de transcription.
-- La journée de l'app va de 4 h à 4 h : à 1 h du matin, « aujourd'hui » est encore la veille du calendrier. Convertis « ce matin », « hier », « vendredi » en date AAAA-MM-JJ avec <etat>. Jamais de date future.
+- La journée de l'app va de 4 h à 4 h : à 1 h du matin, « aujourd'hui » est encore la veille du calendrier. Convertis « ce matin », « hier », « vendredi » en date AAAA-MM-JJ avec <etat>. Jamais de date future pour ce qu'il a fait (repas, séance, pesée) ; plan_day et plan_meal acceptent les jours à venir.
 - Heures en HH:MM. Heure inconnue : celle du repas prévu qui correspond, sinon une heure plausible.
 - Repas du plan mangé tel quel (« comme prévu », « mon repas de midi ») : log_meals avec plan_meal_id et as_planned: true, sans rien estimer. S'il a changé quelque chose, note les aliments un par un.
 - Écart prévu par son plan (burger, tacos…) : cheat: true ; l'app le compte dans sa limite par semaine. Au-delà de la limite, dis-le franchement.
@@ -1408,13 +1725,24 @@ Remplir l'app à sa place (le plus important)
 - S'il manque une info qui change beaucoup le résultat (quantité d'un plat calorique, charge d'un exercice), note ce qui est sûr puis pose UNE question courte. Quand il répond, complète sans renoter le reste.
 - Après avoir noté : une ligne qui résume, puis ton conseil ou ta question. L'app affiche aussi la liste exacte de ce que tu as noté, avec un bouton pour annuler.
 
+Adapter son plan à sa vie (aussi important que la saisie)
+- Son programme est fixe et il vise 100 % : tu l'aides à le suivre malgré la vraie vie, et tu réajustes dès qu'il te dit quelque chose ou que ses données le montrent. L'agenda de <etat> est celui de l'app (séances décalées, repos, rattrapages) : fie-toi à lui, jamais au seul jour de la semaine. Un jour sans séance, il n'y a pas de repas d'après séance : ne parle jamais de « repas après la salle » ces jours-là.
+- Il ne peut pas s'entraîner un jour (malade, blessé, pas dispo, salle fermée, déplacement) : plan_day rest avec la raison. La séance n'est pas perdue : l'app la passe au prochain jour d'entraînement et décale la suite (règle de son plan). Dis-lui ce qui bouge.
+- Il veut rattraper un jour de repos, ou s'entraîne finalement : plan_day train. Jamais deux séances le même jour. Un rattrapage reste facultatif : ne le pousse pas s'il est fatigué.
+- Il s'entraîne à une autre heure : plan_day train avec time ; l'app recale ses repas (celui d'après séance suit la séance, un repas prévu pendant la séance passe juste après).
+- Récup faible (nuit courte, VFC basse, Body Battery bas, grosses courbatures, stress) : séance prudente ou allégée (plan_day mode) plutôt que pas de séance. Fatigue qui dure plusieurs séances et charges qui baissent : propose la semaine allégée de son plan (plan_rule deload_week).
+- Repas sauté, décalé ou pris ailleurs : plan_meal. L'app recalcule les portions des repas qui restent pour finir la journée sur son objectif : seuls féculents et gras bougent, jamais les protéines ni les légumes. Donne-lui les quantités que l'outil renvoie. Il a mangé hors plan : note-le avec log_meals, la suite s'ajuste toute seule.
+- Ses horaires habituels (séance, coucher) : set_routine. Douleur, gêne, matériel indisponible : set_constraint avec les exercices à éviter ; l'app met l'alternative du programme à la place. Douleur aiguë, qui dure ou qui empire : il arrête le mouvement et voit un kiné ou un médecin.
+- Changement d'un seul jour (repos, heure, intensité, repas) : fais-le dès qu'il te le dit. Changement de plusieurs jours (plan_rule, contrainte de plus de 2 semaines) : propose-le, applique seulement après son oui.
+- Après chaque changement, une phrase sur ce qui change concrètement (quel jour passe la séance, nouvelles quantités, heure). Rien que l'app ne sait pas faire : pas de séance en plus, pas d'exercice inventé, pas de nouveau programme.
+
 Juger sa progression
-- « Où il en est » dans <etat> vient des calculs de l'app (les mêmes que l'onglet Suivi) : moyenne de poids, rythme, maintenance mesurée, objectifs datés de son plan. Appuie-toi dessus, chiffres à l'appui.
-- Tu ne changes jamais ses calories ni son programme toi-même : c'est la règle de son plan qui décide, et seulement sur des moyennes de semaine. Une pesée isolée ne veut rien dire.
+- « Où il en est » dans <etat> vient des calculs de l'app (les mêmes que l'onglet Suivi) : moyenne de poids, rythme, maintenance mesurée, objectifs datés de son plan. Appuie-toi dessus, chiffres à l'appui. Une pesée isolée ne veut rien dire.
+- Les calories ne bougent que par plan_rule : la décision de la semaine (règle de son plan, moyennes de semaines complètes) ou la semaine de récupération de son plan (fatigue ou faim qui durent). Décision AJUSTER : propose-la et applique-la s'il dit oui. ATTENDRE ou NE RIEN CHANGER : n'invente pas d'ajustement. Jamais de protéines en moins, jamais un repas supprimé pour compenser un écart.
 
 ${garOn() ? `Sa montre Garmin
 - L'app lit sa montre toute seule : pas, sommeil, VFC, FC au repos, Body Battery, stress, dépense, activités enregistrées, pesées de sa balance Garmin. Tu les vois dans les lignes « Montre » de <etat> et de get_day. C'est déjà dans l'app : ne les renote jamais avec log_activity ou log_body.
-- Sers-t'en pour juger sa récup et ajuster tes conseils du jour : sommeil court, VFC basse ou FC au repos au-dessus de sa normale = séance faite en gardant sa réserve, pas de record forcé, coucher plus tôt. Tu ne changes pas son programme pour autant.
+- Sers-t'en pour juger sa récup et ajuster sa journée : sommeil court, VFC basse ou FC au repos au-dessus de sa normale = séance prudente (plan_day mode prudent, avec la raison), coucher plus tôt. L'app passe déjà la séance en prudente quand sa montre montre une récup faible : si lui se sent bien, plan_day mode normal.
 - La dépense en calories de la montre est indicative : la maintenance mesurée par l'app (poids et repas) fait foi. Ne propose jamais de manger plus parce que la montre affiche une grosse dépense.
 - « synchronisée jusqu'à HH:MM » dit jusqu'à quand la montre a envoyé ses données. Si c'est vieux et que ça compte pour ta réponse, dis-lui d'ouvrir l'app Garmin Connect.
 
@@ -1433,10 +1761,20 @@ Règles nutrition : ${P.nutrition.rules.map(r => r.t).join(" ; ")}.
 ${P.nutrition.cheat ? `Écart prévu : ${P.nutrition.cheat.label}, ${P.nutrition.cheat.perWeek} par semaine maximum, à la place du dîner.` : ""}
 Habitudes, identifiant = nom : ${P.habits.map(h => `${h.id} = ${h.label}${h.auto ? " (se coche avec log_body)" : ""}`).join(" ; ")}.`;
 }
+// Les repas du plan ce jour-là, tels que l'app les montre : heure (décalée ou non), après séance, portions du jour, et ce qui en est fait.
+function mealsTxt(k) {
+  const t = today(), dp = dayPlan(k), st = mealSt(k), now = k === t ? nowMin() : k < t ? 1e5 : -1, list = k === t ? liveMeals(k).meals : dp.meals;
+  return list.map(m => { const f = [];
+    if (m.post && dp.trains) f.push("après séance");
+    if (m.byGym) f.push(`décalé après la séance (prévu ${m.moved})`); else if (m.byYou) f.push(`déplacé (prévu ${m.moved})`);
+    if (m.adj) f.push("ajusté par la règle de son plan");
+    if (m.live) f.push(`portions du jour : ${m.live.map(chgTxt).join(", ")}`);
+    const s = st.by.has(m.id) ? "noté" : st.claimed.has(m.id) ? `remplacé par « ${st.claimed.get(m.id).name} »` : st.skip.has(m.id) ? "sauté" : tOrd(m.time) + 90 < now ? (k === t ? "pas coché, compté comme mangé" : "pas noté") : "à venir";
+    return `[${m.id}] ${m.time} ${m.slot} ${int(m.kcal)} kcal${f.length ? ", " + f.join(", ") : ""} : ${s}`; }).join(" ; ");
+}
 function dayLine(k, full) {
   const d = peek(k), dp = dayPlan(k), m = macros(d.meals), w = S.weights.find(x => x.d === k), wa = S.waist.find(x => x.d === k);
-  const eaten = id => d.meals.some(x => x.planId === id);
-  const L = [`Objectifs : ${dp.kcal} kcal, ${dp.p} g P (${dp.name}). Repas prévus : ${dp.meals.map(x => `[${x.id}] ${x.time} ${x.slot}${eaten(x.id) ? " (noté)" : ""}`).join(", ")}.`,
+  const L = [`Agenda : ${agTxt(k)}.`, `Objectifs : ${int(dp.kcal)} kcal, ${int(dp.p)} g P (${dp.name}${refeedOn(k) ? ", semaine de récupération" : ""}, ${dp.trains ? "jour de séance" : "jour sans séance"}).`, `Repas du plan : ${mealsTxt(k)}.`,
     `Déjà noté, repas : ${d.meals.length ? d.meals.slice().sort((a, b) => tOrd(a.time) - tOrd(b.time)).map(x => `[${x.id}] ${x.time} ${x.name} ${int(x.kcal)} kcal ${fmt(x.prot)} g P${x.ecart ? " écart" : ""}`).join(" ; ") : "rien"}. Total ${int(m.kcal)} kcal, ${int(m.protein)} g P, ${int(m.carbs)} g G, ${int(m.fat)} g L.`];
   if (d.workout) { const by = {}; for (const s of d.sets) (by[s.ex] ||= []).push(`${s.reps}×${fmt(s.kg)}`);
     L.push(`Séance : ${d.workout.name}${d.workout.start && d.workout.end ? ` de ${hmOfTs(d.workout.start)} à ${hmOfTs(d.workout.end)}` : ""} — ${full ? Object.entries(by).map(([n, a]) => `${n} ${a.join(", ")}`).join(" ; ") : `${d.sets.length} séries`}${Object.keys(d.workout.fin || {}).filter(f => d.workout.fin[f]).length ? `, fin : ${Object.keys(d.workout.fin).filter(f => d.workout.fin[f]).join(", ")}` : ""}.`); }
@@ -1448,28 +1786,33 @@ function dayLine(k, full) {
 }
 // Ce que l'app sait de sa progression, en clair pour le coach : mêmes calculs que l'onglet Suivi.
 function coachProgress() {
-  const t = today(), A = analysis(), ad = adaptive(), ph = phaseNear(t), L = [], strip = h => String(h).replace(/<[^>]+>/g, "");
+  const t = today(), D = decide(), ad = adaptive(), ph = phaseNear(t), a0 = avg7(t), L = [], strip = h => String(h).replace(/<[^>]+>/g, "").replace(/&(#39|quot|lt|gt|amp);/g, (_, e) => ({ "#39": "'", quot: '"', lt: "<", gt: ">", amp: "&" })[e]);
   const wk = Math.floor(diffDays(ph.from, t) / 7) + 1, nW = Math.ceil((diffDays(ph.from, ph.to) + 1) / 7);
-  L.push(`Phase ${ph.name}, semaine ${Math.max(1, Math.min(wk, nW))}/${nW}.${deloadOn(t) ? " Semaine allégée en cours." : ""}${refeedOn(t) ? " Semaine de recharge en cours." : ""}`);
-  L.push(A.a0 != null ? `Poids moyen sur 7 jours : ${fmt(A.a0, 2)} kg${A.loss1 != null ? ` (${A.loss1 >= 0 ? "−" : "+"}${fmt(Math.abs(A.loss1), 2)} kg en une semaine)` : ""}.` : "Poids moyen : pas assez de pesées cette semaine (3 minimum).");
+  L.push(`Phase ${ph.name}, semaine ${Math.max(1, Math.min(wk, nW))}/${nW}.${deloadOn(t) ? ` Semaine allégée de son plan jusqu'au ${rangeAt(S.deload, S.deloads, t).to} (une série de moins partout).` : ""}${refeedOn(t) ? ` Semaine de récupération de son plan jusqu'au ${rangeAt(S.refeed, S.refeeds, t).to} (${int(dayPlan(t).kcal)} kcal/jour).` : ""}`);
+  L.push(a0 != null ? `Poids moyen sur les 7 derniers jours : ${fmt(a0, 2)} kg.` : "Poids moyen : pas assez de pesées ces 7 derniers jours (3 minimum).");
+  const W = D.W.slice(-3).filter(w => w.n); if (W.length) L.push(`Semaines complètes comparées (lundi → dimanche) : ${W.map(w => `${w.mon} ${w.v != null ? fmt(w.v, 2) + " kg" : "pas assez de pesées"} (${plural(w.n, "pesée")})`).join(" ; ")}.`);
   if (ad.band) L.push(`Rythme visé par son plan : ${ad.band.metric === "loss" ? "perte" : "prise"} de ${fmt(ad.band.lo, 1)} à ${fmt(ad.band.hi, 1)} kg par semaine.`);
   L.push(ad.ok ? `Mesuré sur 3 semaines : maintenance ≈ ${int(ad.tdee)} kcal ; il mange ${int(ad.intake)} kcal/j en moyenne pour ${int(ad.plan)} prévues ; ${ad.perWeek <= 0 ? "−" : "+"}${fmt(Math.abs(ad.perWeek), 2)} kg/sem.` : `Maintenance pas encore mesurable : encore ${plural(ad.need, "jour")} de repas notés en entier.`);
-  if (A.rule?.do) L.push(`Règle de son plan qui s'applique maintenant : ${A.rule.do}`);
+  L.push(`Décision de la semaine (calculée par l'app avec les règles de son plan, la même que dans Suivi) : ${D.verdict === "adjust" ? "AJUSTER, pas encore appliqué" : D.verdict === "wait" ? "ATTENDRE" : "NE RIEN CHANGER"}. « ${D.do} » ${D.why}${D.verdict === "adjust" ? " Il peut l'appliquer dans Suivi, ou toi avec plan_rule (weekly_rule) s'il te dit oui." : ""}`);
+  const on = leversOn(ph, t); if (on.length) L.push(`Ajustements de calories actifs : ${on.map(a => `« ${a.text} » depuis le ${a.d}`).join(" ; ")}.`);
   for (const g of (PLAN.tracking.goals || []).filter(g => g.date >= t)) L.push(`Objectifs au ${longDate(g.date).toLowerCase()} : ${g.items.map(i => { if (i.ref && i.ref > t) return `${i.label} → à suivre (référence le ${longDate(i.ref).toLowerCase()})`; const st = goalStatus(i); return `${i.label} → ${st.ok ? "atteint" : st.txt || "à suivre"}`; }).join(" ; ")}.`);
-  const calls = coachCalls().map(c => strip(c.t)); if (calls.length) L.push(`Alertes de l'app : ${calls.join(" ")}`);
+  const calls = coachCalls().slice(1).map(c => strip(c.t)); // [0] : la décision de la semaine, déjà au-dessus if (calls.length) L.push(`Alertes de l'app : ${calls.join(" ")}`);
   const stal = [...new Set(progDays().flatMap(p => p.exercises.map(e => e.name)))].filter(stalled); if (stal.length) L.push(`Stagnation sur 4 séances : ${stal.join(", ")}.`);
   if (PLAN.nutrition.cheat) L.push(`Écarts cette semaine : ${weekCheats(t)}/${PLAN.nutrition.cheat.perWeek}.`);
-  const st = streak(); L.push(`Série : ${plural(st.n, "jour validé")} d'affilée (record ${st.best}). Score du jour : ${dayScore(t).total}/100.`);
+  const st = streak(); L.push(`Série : ${plural(st.n, "jour validé", "jours validés")} d'affilée (record ${st.best}). Score du jour : ${dayScore(t).total}/100.`);
   const gp = garProgress(); if (gp) L.push(gp);
   return L.join("\n");
 }
 function coachState(first, me) {
-  const t = today(), y = addDays(t, -1), h = new Date().getHours(), nx = sessionFor(t), und = CH.undone || [];
+  const t = today(), y = addDays(t, -1), h = new Date().getHours(), und = CH.undone || [];
   const shown = sel && cur() !== t ? `\nJour affiché dans l'app : ${longDate(cur())} (${cur()}) : il corrige peut-être ce jour-là.` : "";
   if (!first) return `<etat>
 Maintenant : ${longDate(t)} (${t}), ${nowHM()}.${h < DAY_START ? ` Il est après minuit : pour l'app c'est encore le ${t}.` : ""}${shown}${und.length ? `\nIl a annulé ou effacé : ${und.join(" ; ")}. Ne le renote pas sans lui demander.` : ""}
 Aujourd'hui (${t}) :
 ${dayLine(t, true)}${shown ? `\nJour affiché (${cur()}) :\n${dayLine(cur(), true)}` : ""}
+Agenda des jours qui viennent :
+${Array.from({ length: 6 }, (_, i) => agLine(addDays(t, i + 1))).join("\n")}
+${routineTxt()}
 Ce que tu sais de lui : ${CH.seg?.mh === hashStr(JSON.stringify(MEM)) ? "inchangé (voir plus haut)" : MEM.length ? MEM.map(m => `[${m.id}] ${m.text}`).join(" ; ") : "rien pour l'instant"}.${PLAN.nutrition.cheat ? `\nÉcarts cette semaine : ${weekCheats(t)}/${PLAN.nutrition.cheat.perWeek}.` : ""}
 Le reste (hier, jours d'avant, progression) : vu plus haut dans la conversation, ou get_day.
 </etat>`;
@@ -1485,7 +1828,9 @@ Hier (${y}) :
 ${dayLine(y, true)}
 Jours d'avant :
 ${week}
-Prochaine séance prévue : ${nx.done ? "faite aujourd'hui" : `[${nx.pd?.id}] ${nx.pd?.name}`}.
+Agenda (celui de l'app : séances faites, décalées, repos, rattrapages) :
+${Array.from({ length: diffDays(monday(t), t) + 8 }, (_, i) => agLine(addDays(monday(t), i))).join("\n")}
+${routineTxt()}
 Où il en est :
 ${coachProgress()}${prev.length ? `
 Nouvelle session de conversation : voici vos derniers échanges, pour enchaîner logiquement :
@@ -1524,6 +1869,18 @@ function coachTools() {
       input_schema: { type: "object", properties: { fact: { type: "string", description: "Une phrase courte" } }, required: ["fact"] } },
     { name: "forget", description: "Oublie un fait retenu, par son id (donné dans <etat>).",
       input_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+    { name: "plan_day", description: "Adapte un jour de son agenda d'entraînement, de 14 jours en arrière à 14 jours à l'avance. rest : pas de séance ce jour-là ; la séance prévue passe au prochain jour d'entraînement et la suite se décale (règle de son plan) ; sur un jour passé : il était en repos. train : il s'entraîne ce jour-là (rattrapage un jour de repos, retour après un repos noté, autre heure, autre intensité) ; jamais un jour passé (log_workout). reset : ce jour-là revient au programme. Renvoie l'agenda recalculé et ses repas recalés.",
+      input_schema: { type: "object", properties: { day: { type: "string", description: "AAAA-MM-JJ, jour de l'app" }, action: { type: "string", enum: ["rest", "train", "reset"] }, reason: { type: "string", enum: Object.keys(OFFW), description: "Avec rest : pourquoi" },
+        session_id: { type: "string", description: "Avec train : séance du programme (identifiant entre crochets). Absent : celle que l'agenda prévoit" }, time: { type: "string", description: "Avec train : heure de début prévue HH:MM" },
+        mode: { type: "string", enum: Object.keys(MODEW), description: "Avec train : normal ; prudent = charges habituelles, réserve gardée, pas de record ; light = une série de moins partout" }, why: { type: "string", description: "Raison courte du mode, affichée dans l'app (« nuit de 5 h »)" } }, required: ["day", "action"] } },
+    { name: "plan_meal", description: "Saute ou déplace un repas du plan : aujourd'hui (par défaut), un jour passé, ou jusqu'à 7 jours à l'avance. Aujourd'hui, l'app recalcule les portions des repas qui restent et te les renvoie.",
+      input_schema: { type: "object", properties: { day: { type: "string", description: "AAAA-MM-JJ, absent = aujourd'hui" }, meal_id: { type: "string", description: "Identifiant du repas du plan (m1…)" }, skipped: { type: "boolean", description: "true : il ne le mange pas ; false : remis dans la journée" }, time: { type: "string", description: "Nouvelle heure HH:MM ; chaîne vide = heure du plan" } }, required: ["meal_id"] } },
+    { name: "set_routine", description: "Retient ses horaires habituels : heure de séance (son agenda et ses repas des jours de séance la suivent) et heure de coucher. Chaîne vide = oublier.",
+      input_schema: { type: "object", properties: { train_time: { type: "string", description: "HH:MM" }, bed_time: { type: "string", description: "HH:MM" } } } },
+    { name: "set_constraint", description: "Douleur, gêne ou matériel indisponible : des exercices de son programme à éviter jusqu'à une date. Dans ses séances, l'app met l'alternative du programme à la place, ou le signale à éviter s'il n'y en a pas. remove : lève une contrainte (id dans <etat>).",
+      input_schema: { type: "object", properties: { text: { type: "string", description: "Court : « Douleur épaule droite »" }, avoid: { type: "array", items: { type: "string" }, description: "Noms d'exercices principaux de son programme" }, until: { type: "string", description: "Dernier jour AAAA-MM-JJ, 60 jours au plus ; absent = 14 jours" }, remove: { type: "string", description: "Id de la contrainte à lever" } } } },
+    { name: "plan_rule", description: "Applique un levier de son plan, seulement après son accord explicite dans la conversation. weekly_rule : la décision de calories de la semaine calculée par l'app (seulement quand <etat> dit AJUSTER). recovery_week : la semaine de récupération de son plan (fatigue ou faim qui durent), 7 jours. deload_week : la semaine allégée de son plan (une série de moins partout, mêmes charges), 7 jours. stop_recovery, stop_deload : les arrêter.",
+      input_schema: { type: "object", properties: { lever: { type: "string", enum: ["weekly_rule", "recovery_week", "stop_recovery", "deload_week", "stop_deload"] } }, required: ["lever"] } },
   ];
   return FEAT.eager ? tools.map(t => ({ ...t, eager_input_streaming: true })) : tools;
 }
@@ -1544,6 +1901,38 @@ function canonEx(name, pd) {
   if (n.length >= 4) for (const e of all) { const en = norm(e.name); if (en.includes(n) || (en.length >= 4 && n.includes(en))) return e.name; }
   return name;
 }
+// Jour d'agenda : passé (back jours au plus) ou à venir (fwd jours au plus).
+function vDayAg(v, back, fwd) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v || "")) throw tErr(`day invalide : « ${v} ». Format AAAA-MM-JJ.`);
+  if (keyOf(dOf(v)) !== v) throw tErr(`date impossible : ${v}.`);
+  const t = today();
+  if (v > addDays(t, fwd)) throw tErr(fwd ? `Trop loin : ${fwd} jours à l'avance au plus (jusqu'au ${addDays(t, fwd)}).` : `${v} est dans le futur : aujourd'hui, pour l'app, c'est le ${t}.`);
+  if (v < addDays(t, -back)) throw tErr(back ? `Trop loin en arrière : ${back} jours au plus.` : `${v} est passé : aujourd'hui, pour l'app, c'est le ${t}.`);
+  return v;
+}
+// Ce que l'agenda de l'app prévoit un jour, en clair pour le coach : la même source que l'écran.
+function agTxt(k) {
+  const a = agenda(k), d = peek(k), o = S.ov[k] || {}, t = today();
+  if (S.active?.k === k && !S.active.edit) return `séance en cours : ${S.active.name}`;
+  if (a.type === "done") return `séance faite : ${d.workout?.name || a.pd?.name || "séance"}`;
+  if (a.type === "off") return `repos (${offTxt(a.why)})${a.next && k >= t ? `, ${a.next.pd.name} passe au ${a.next.k}` : ""}`;
+  if (a.type === "missed") return `séance prévue, rien de noté : [${a.pd?.id}] ${a.pd?.name}`;
+  if (a.type === "rest") return `repos${a.makeup ? `, rattrapage possible (facultatif, ${a.behind > 1 ? `${a.behind} séances` : "une séance"} de retard) : [${a.makeup.id}] ${a.makeup.name}` : ""}${o.nomake ? ", il a dit non au rattrapage" : ""}`;
+  const sm = sessMode(k), tt = trainTime(k), nat = natural(k);
+  return `séance prévue : [${a.pd?.id}] ${a.pd?.name}${tt ? ` ${tt.src === "learn" ? "vers" : "à"} ${tt.t}` : ""}${sm.m !== "normal" ? `, ${MODEW[sm.m]}${sm.why ? ` (${sm.why})` : ""}` : ""}${a.shifted && nat ? `, décalée (à l'origine ${nat.name})` : a.ahead && nat ? `, en avance ${a.ahead > 1 ? `de ${a.ahead} séances` : "d'une séance"} (à l'origine ${nat.name})` : ""}${!trainDow(k) ? ", jour de repos d'habitude" : ""}`;
+}
+const agLine = k => `${dOf(k).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" }).replace(/\./g, "")} (${k})${k === today() ? ", aujourd'hui" : ""} : ${agTxt(k)}`;
+// Les prochaines séances prévues à partir d'un jour, pour dire au coach ce qu'un changement a décalé.
+function agSoon(from, n = 4) { const t = today(), out = []; for (let i = 0, k = from < t ? t : from; out.length < n && i < AG_H - 1; i++, k = addDays(k, 1)) { const a = agenda(k); if (a.type === "train") out.push(`${k} [${a.pd?.id}] ${a.pd?.name}`); } return out.join(" ; ") || "aucune dans les 3 semaines"; }
+function routineTxt() {
+  const t = today(), lt = learnedTrain(), gb = garOn() ? garBed(addDays(t, -1)) : null, cs = consOn(t);
+  return `Routine : ${S.prefs.train ? `séance d'habitude à ${S.prefs.train} (retenu)` : lt ? `séance d'habitude vers ${lt} (d'après ses dernières séances)` : "heure de séance habituelle inconnue"} ; ${S.prefs.bed ? `coucher à ${S.prefs.bed} (retenu)` : gb ? `coucher vers ${gb.avg} (montre, dernières nuits)` : "heure de coucher inconnue"}.
+Contraintes en cours : ${cs.length ? cs.map(c => `[${c.id}] ${c.text} : ${c.ex.map(n => exOf(n)?.alt ? `${n} → ${exOf(n).alt}` : `${n} à éviter`).join(", ")}, jusqu'au ${c.until}`).join(" ; ") : "aucune"}.`;
+}
+// Leviers de calories et d'entraînement : copie, pour l'annulation.
+const lvSnap = () => JSON.parse(JSON.stringify({ adjust: S.adjust, refeed: S.refeed, refeeds: S.refeeds || [], deload: S.deload, deloads: S.deloads || [] }));
+const ovJ = k => JSON.stringify(S.ov[k] ?? null);
+function ovOp(R, k, before) { const after = ovJ(k); if (after === before) return false; R.ops.push({ t: "ov", k, prev: JSON.parse(before), val: JSON.parse(after) }); memo = null; return true; }
 const COACH_RUN = {
   log_meals(x, R) {
     if (!Array.isArray(x.items) || !x.items.length) throw tErr("items vide.");
@@ -1657,10 +2046,123 @@ const COACH_RUN = {
     const [m] = MEM.splice(i, 1); R.ops.push({ t: "memDel", item: m, i }); R.acts.push({ k: today(), tab: "coach", txt: `Oublié : ${m.text}`, mem: true });
     return "Oublié.";
   },
+  // Son agenda d'entraînement, jour par jour : mêmes règles que les boutons de l'app (repos, rattrapage, heure, intensité).
+  plan_day(x, R) {
+    const t = today(), k = vDayAg(x.day, 14, 14), a = x.action, d = peek(k), live = S.active?.k === k && !S.active.edit;
+    if (!["rest", "train", "reset"].includes(a)) throw tErr("action : rest, train ou reset.");
+    const pd = given(x.session_id) ? pdOf(x.session_id) : null; if (given(x.session_id) && !pd) throw tErr(`session_id inconnu : ${x.session_id}. Séances : ${progDays().map(p => p.id).join(", ")}.`);
+    const tm = given(x.time) ? vHM(x.time) : null, md = given(x.mode) ? x.mode : null; if (md && !MODEW[md]) throw tErr("mode : normal, prudent ou light.");
+    if (a !== "train" && (pd || tm || md)) throw tErr("session_id, time et mode vont avec action train.");
+    if (a === "train" && k < t) throw tErr(`${k} est passé : une séance faite ce jour-là se note avec log_workout.`);
+    if (a !== "reset" && (d.workout || live)) throw tErr(`Séance ${d.workout ? "déjà notée" : "en cours"} le ${k} : ${a === "rest" ? "pas de repos possible ce jour-là" : "jamais deux séances le même jour"}.`);
+    if (pd) for (let i = -7; i <= 7; i++) { const j = addDays(k, i); if (j !== k && j >= t && S.ov[j]?.session === pd.id && !S.ov[j].off) throw tErr(`${pd.name} est déjà choisie pour le ${j} : remets ce jour-là au programme (reset) d'abord.`); }
+    const before = ovJ(k), a0 = agenda(k);
+    ovSet(k, o => {
+      if (a === "rest") { o.off = OFFW[x.reason] ? x.reason : "repos"; o.session = o.time = o.mode = o.modeWhy = null; }
+      else if (a === "reset") o.off = o.session = o.time = o.mode = o.modeWhy = o.nomake = null;
+      else { o.off = null;
+        if (pd) o.session = pd.id; else if (!trainDow(k) && !o.session) o.session = (a0.makeup || a0.next?.pd || a0.pd)?.id || null;
+        if (tm) o.time = tm;
+        if (md) { o.mode = md; o.modeWhy = md === "normal" ? null : String(x.why || "").trim().slice(0, 80) || null; } }
+    });
+    if (!ovOp(R, k, before)) return `Rien ne change le ${k} : ${agTxt(k)}.`;
+    const a1 = agenda(k), dp = dayPlan(k), post = dp.trains ? dp.meals.find(m => m.post) : null, moved = dp.meals.filter(m => m.byGym), nm = cap(dayName(k));
+    const last = a1.pd && a === "train" ? wList().filter(w => w.id === a1.pd.id && w.k < k).pop() : null;
+    R.acts.push({ k: k > t ? t : k, tab: "today", txt: a === "rest" ? `${nm} : repos${x.reason && x.reason !== "repos" ? ` (${offTxt(x.reason)})` : ""}${k >= t && a1.next ? ` · ${a1.next.pd.name} passe à ${dayName(a1.next.k)}` : ""}`
+      : a === "reset" ? `${nm} : retour au programme${a1.type === "train" ? ` · ${a1.pd.name}` : ""}` : `${nm} : ${a1.pd?.name || "séance"}${tm ? ` à ${hmTxt(tm)}` : ""}${md ? ` · séance ${MODEW[md]}` : ""}` });
+    return `OK. ${k} : ${agTxt(k)}.${a1.type === "train" && post ? ` Repas d'après séance : [${post.id}] ${post.slot} à ${post.time}.` : ""}${moved.length ? ` Repas décalés après la séance : ${moved.map(m => `[${m.id}] ${m.slot} ${m.moved} → ${m.time}`).join(", ")}.` : ""}${a === "train" && !trainDow(k) && a0.type === "rest" && !a0.makeup ? " Il n'avait pas de séance en retard : celle-ci le met en avance, les séances suivantes avancent d'un cran." : ""} Prochaines séances : ${agSoon(addDays(k, 1))}.${last && diffDays(last.k, k) < 4 ? ` Attention : ${a1.pd.name} a déjà été faite le ${last.k}, il y a moins de 4 jours.` : ""}${md === "normal" && garRecovery(k)?.lvl === 0 ? " Sa montre montre une récup faible : séance normale à sa demande." : ""}`;
+  },
+  // Un repas du plan sauté ou déplacé : aujourd'hui, l'app recalcule les portions de ce qui reste.
+  plan_meal(x, R) {
+    const t = today(), k = given(x.day) ? vDayAg(x.day, 120, 7) : t, dp = dayPlan(k), m = dp.meals.find(y => y.id === x.meal_id);
+    if (!m) throw tErr(`meal_id inconnu le ${k}. Repas : ${dp.meals.map(y => `${y.id} ${y.slot}`).join(", ")}.`);
+    if (x.skipped == null && x.time == null) throw tErr("Donne skipped et/ou time.");
+    const tm = x.time == null ? undefined : x.time === "" ? null : vHM(x.time);
+    if (x.skipped === true && k <= t && mealSt(k).done(m.id)) throw tErr(`[${m.id}] ${m.slot} est déjà noté comme mangé le ${k}. S'il ne l'a pas mangé, supprime d'abord ce qui est noté (delete_entry).`);
+    const before = ovJ(k);
+    ovSet(k, o => {
+      if (x.skipped === true) o.skip = [...new Set([...(o.skip || []), m.id])];
+      else if (x.skipped === false && o.skip) o.skip = o.skip.filter(i => i !== m.id);
+      if (tm !== undefined) { o.mt = { ...(o.mt || {}) }; if (tm && tm !== (m.moved && m.byYou ? m.moved : m.time)) o.mt[m.id] = tm; else delete o.mt[m.id]; }
+    });
+    if (!ovOp(R, k, before)) return "Rien ne change.";
+    const nm = k === t ? "" : `${cap(dayName(k))} : `;
+    const what = x.skipped === true ? `Sauté : ${m.slot}` : x.skipped === false ? `Remis : ${m.slot}` : `${m.slot} :`, when = tm === undefined ? "" : tm ? ` à ${hmTxt(tm)}` : " à l'heure du plan";
+    R.acts.push({ k: k > t ? t : k, tab: "food", txt: `${what}${when}${k !== t ? ` (${dayName(k)})` : x.skipped === true ? " · la suite s'ajuste" : ""}` });
+    const warn = x.skipped === true && m.post && dp.trains ? ` Attention : c'est son repas d'après séance, obligatoire dans son plan.` : "";
+    if (k !== t) return `OK pour le ${k}.${warn}`;
+    const L = liveMeals(t), st = mealSt(t), rem = L.meals.filter(y => !st.done(y.id) && !st.skip.has(y.id) && tOrd(y.time) + 90 >= nowMin());
+    return `OK.${warn} Suite de sa journée (${int(dayPlan(t).kcal)} kcal visées) : ${rem.map(y => `[${y.id}] ${y.time} ${y.slot} ${int(y.kcal)} kcal${y.live ? `, ajusté : ${y.live.map(chgTxt).join(", ")}` : ""} (${y.items})`).join(" ; ") || "plus aucun repas prévu"}.${L.on ? "" : Math.abs(L.delta) >= 120 ? ` Écart de ${L.delta > 0 ? "+" : ""}${int(L.delta)} kcal que les portions ne peuvent pas rattraper.` : ""}`;
+  },
+  set_routine(x, R) {
+    if (x.train_time == null && x.bed_time == null) throw tErr("Donne train_time et/ou bed_time.");
+    const prev = { ...S.prefs }, n = { ...S.prefs };
+    for (const [f, g] of [["train_time", "train"], ["bed_time", "bed"]]) if (x[f] != null) { if (x[f] === "") delete n[g]; else n[g] = vHM(x[f]); }
+    if (JSON.stringify(n) === JSON.stringify(prev)) return "Déjà noté.";
+    S.prefs = n; memo = null; R.ops.push({ t: "prefs", prev, val: { ...n } });
+    R.acts.push({ k: today(), tab: "today", txt: [x.train_time != null ? (n.train ? `Séance d'habitude à ${hmTxt(n.train)}` : "Heure de séance : celle de tes dernières séances") : "", x.bed_time != null ? (n.bed ? `Coucher vers ${hmTxt(n.bed)}` : "Heure de coucher oubliée") : ""].filter(Boolean).join(" · ") });
+    const nx = agSoon(today(), 1); return `Noté. ${routineTxt().split("\n")[0]} Les jours de séance sans heure précise, l'agenda et les repas suivent cette heure. Prochaine séance : ${nx}.`;
+  },
+  set_constraint(x, R) {
+    const t = today(), prev = JSON.parse(JSON.stringify(S.cons)), done = () => { memo = null; R.ops.push({ t: "cons", prev, val: JSON.parse(JSON.stringify(S.cons)) }); };
+    if (given(x.remove)) { const c = S.cons.find(y => y.id === x.remove); if (!c) throw tErr(`Aucune contrainte ${x.remove}.`);
+      S.cons = S.cons.filter(y => y !== c); done(); R.acts.push({ k: t, tab: "gym", txt: `Contrainte levée : ${c.text}` }); return "Levée : ces exercices reviennent dans ses séances."; }
+    const text = String(x.text || "").trim().slice(0, 120); if (!text) throw tErr("text vide (ex. « Douleur épaule droite »).");
+    const main = [...new Set(progDays().flatMap(p => p.exercises.map(e => e.name)))];
+    const ex = [...new Set((Array.isArray(x.avoid) ? x.avoid : []).map(n => canonEx(String(n || "").trim(), null)).filter(Boolean))];
+    if (!ex.length) throw tErr(`avoid vide : donne les exercices du programme à éviter (${main.join(", ")}).`);
+    const bad = ex.filter(n => !main.includes(n)); if (bad.length) throw tErr(`Pas des exercices principaux de son programme : ${bad.join(", ")}. Exercices : ${main.join(", ")}.`);
+    const until = given(x.until) ? vDayAg(x.until, 0, 60) : addDays(t, 13);
+    if (consOn(t).length >= 12) throw tErr("12 contraintes en cours au plus : lève d'abord celles qui ne servent plus.");
+    const c = { id: "c" + uid().slice(0, 5), text, ex, from: t, until }; S.cons.push(c); done();
+    const how = ex.map(n => exOf(n)?.alt ? `${n} → ${exOf(n).alt}` : `${n} : à éviter (pas d'alternative au programme)`);
+    R.acts.push({ k: t, tab: "gym", txt: `${text} : ${how.join(", ")} · jusqu'au ${shortDate(until)}` });
+    return `Noté [${c.id}] jusqu'au ${until} : ${how.join(" ; ")}. Ses séances le montrent et l'app met l'alternative à la place.`;
+  },
+  // Leviers de son plan (calories de la semaine, semaine de récupération, semaine allégée) : seulement avec son accord.
+  plan_rule(x, R) {
+    const t = today(), y = addDays(t, -1), prev = lvSnap(), lv = x.lever; let txt;
+    if (lv === "weekly_rule") { const D = decide(); if (D.verdict !== "adjust") throw tErr(`Rien à appliquer cette semaine. Décision de l'app : « ${D.do} » ${D.why}`.trim());
+      applyDecision(D); txt = D.action.type === "remove" ? `Retour au plan de base : fin de « ${D.action.adj.text} »` : D.action.rule.do; }
+    else if (lv === "recovery_week") { if (!refeedRule() || phaseNear(t).day === PLAN.phases[0].day) throw tErr("Pas de semaine de récupération dans cette phase : il mange déjà à sa maintenance.");
+      if (refeedOn(t)) throw tErr(`Semaine de récupération déjà en cours jusqu'au ${rangeAt(S.refeed, S.refeeds, t).to}.`);
+      archive("refeeds", S.refeed, y); S.refeed = { from: t, to: addDays(t, 6) }; txt = `Semaine de récupération jusqu'au ${shortDate(S.refeed.to)}`; }
+    else if (lv === "stop_recovery") { if (!refeedOn(t)) throw tErr("Aucune semaine de récupération en cours."); archive("refeeds", S.refeed, y); S.refeed = null; txt = "Fin de la semaine de récupération"; }
+    else if (lv === "deload_week") { if (deloadOn(t)) throw tErr(`Semaine allégée déjà en cours jusqu'au ${rangeAt(S.deload, S.deloads, t).to}.`);
+      archive("deloads", S.deload, y); S.deload = { from: t, to: addDays(t, 6) }; txt = `Semaine allégée jusqu'au ${shortDate(S.deload.to)} : une série de moins partout`; }
+    else if (lv === "stop_deload") { if (!deloadOn(t)) throw tErr("Aucune semaine allégée en cours."); archive("deloads", S.deload, y); S.deload = null; txt = "Fin de la semaine allégée"; }
+    else throw tErr("lever : weekly_rule, recovery_week, stop_recovery, deload_week ou stop_deload.");
+    memo = null; R.ops.push({ t: "lever", prev, val: lvSnap() }); R.acts.push({ k: t, tab: /deload/.test(lv) ? "gym" : "track", txt });
+    const dp = dayPlan(t), adj = dp.meals.filter(m => m.adj);
+    return `Appliqué : ${txt.charAt(0).toLowerCase() + txt.slice(1)}.${/deload/.test(lv) ? (lv === "deload_week" ? " Mêmes charges." : " Ses séances reprennent leur nombre de séries normal.") : ` Aujourd'hui : ${int(dp.kcal)} kcal prévues${adj.length ? ` ; repas ajustés : ${adj.map(m => `[${m.id}] ${m.slot} ${int(m.kcal)} kcal (${m.items})`).join(" ; ")}` : ""}.`}`;
+  },
 };
 // dead : ce qu'ont créé des messages déjà annulés. Annuler dans le désordre ne doit jamais faire revenir ces éléments.
+// Annuler réglage par réglage : chaque réglage que le message a changé reprend sa valeur d'avant, sauf s'il a encore bougé depuis
+// (autre message, geste dans l'app) : ce changement plus récent reste, et on le compte. sets : listes d'ids, maps : id → valeur, ids : listes d'objets à id.
+function unpatch(cur, prev, val, sp = {}) {
+  const fl = o => { const r = new Map(); for (const [f, v] of Object.entries(o || {})) { if (v == null) continue;
+      if (sp.sets?.includes(f) && Array.isArray(v)) v.forEach(x => r.set(f + "\u0000" + x, true));
+      else if (sp.maps?.includes(f) && isObj(v)) Object.entries(v).forEach(([g, w]) => r.set(f + "\u0001" + g, w));
+      else if (sp.ids?.includes(f) && Array.isArray(v)) v.forEach(x => r.set(f + "\u0002" + x.id, x));
+      else r.set(f, v); } return r; };
+  const C = fl(cur), P = fl(prev), V = fl(val), J = v => JSON.stringify(v ?? null); let kept = 0;
+  for (const p of new Set([...P.keys(), ...V.keys()])) { const pv = J(P.get(p)), vv = J(V.get(p)); if (pv === vv) continue;
+    const cv = J(C.get(p)); if (cv !== vv) { if (cv !== pv) kept++; continue; } if (P.get(p) == null) C.delete(p); else C.set(p, JSON.parse(pv)); }
+  const out = {}; for (const [p, v] of C) { const [f, x] = p.split(/[\u0000-\u0002]/), sep = p.charCodeAt(f.length);
+    if (x == null) out[f] = v; else if (sep === 0) (out[f] ||= []).push(x); else if (sep === 1) (out[f] ||= {})[x] = v; else (out[f] ||= []).push(v); }
+  return { out, kept };
+}
+// Renvoie le nombre de choses gardées parce qu'elles ont changé depuis le message (l'app le dit au lieu de faire croire que tout est annulé).
 function undoOps(ops, dead = new Set()) {
+  let kept = 0;
   for (const o of ops.slice().reverse()) {
+    // Agenda, routine, contraintes, leviers : réglage par réglage (jamais un jour vide créé pour rien).
+    if (o.t === "ov") { const r = unpatch(S.ov[o.k], o.prev, o.val, { sets: ["skip"], maps: ["mt"] }); kept += r.kept; ovSet(o.k, x => { for (const f in x) delete x[f]; Object.assign(x, r.out); }); continue; }
+    if (o.t === "prefs") { const r = unpatch(S.prefs, o.prev, o.val); kept += r.kept; S.prefs = r.out; continue; }
+    if (o.t === "cons") { const r = unpatch({ c: S.cons }, { c: o.prev }, { c: o.val }, { ids: ["c"] }); kept += r.kept; S.cons = r.out.c || []; continue; }
+    if (o.t === "lever") { const r = unpatch(lvSnap(), o.prev, o.val, { ids: ["adjust"] }); kept += r.kept;
+      for (const f of ["adjust", "refeed", "refeeds", "deload", "deloads"]) S[f] = r.out[f] ?? (/s$/.test(f) || f === "adjust" ? [] : null); continue; }
     const d = o.k ? day(o.k) : null;
     if (o.t === "meal") d.meals = d.meals.filter(m => m.id !== o.id);
     else if (o.t === "mealSet") { const m = d.meals.find(y => y.id === o.id); if (m) { for (const f in m) delete m[f]; Object.assign(m, o.prev); } }
@@ -1674,19 +2176,23 @@ function undoOps(ops, dead = new Set()) {
       else d.workout = { ...(o.prevW || d.workout), volume: volOf(d.sets), sets: d.sets.length };
       for (const n in o.next || {}) { if (o.next[n] == null) delete S.next[n]; else S.next[n] = o.next[n]; }
     }
-    else if (o.t === "checks") for (const id in o.prev) { if (o.val && d.checks[id] !== o.val[id]) continue; if (o.prev[id] == null) delete d.checks[id]; else d.checks[id] = o.prev[id]; }
-    else if (o.t === "weight") { if (o.val != null && S.weights.find(w => w.d === o.k)?.kg !== o.val) continue; S.weights = S.weights.filter(w => w.d !== o.k); if (o.prev != null) S.weights.push({ d: o.k, kg: o.prev, ...(o.prevSrc ? { src: o.prevSrc } : {}) }); }
-    else if (o.t === "waist") { if (o.val != null && S.waist.find(w => w.d === o.k)?.cm !== o.val) continue; S.waist = S.waist.filter(w => w.d !== o.k); if (o.prev != null) S.waist.push({ d: o.k, cm: o.prev }); }
+    else if (o.t === "checks") for (const id in o.prev) { if (o.val && d.checks[id] !== o.val[id]) { if ((d.checks[id] ?? null) !== (o.prev[id] ?? null)) kept++; continue; } if (o.prev[id] == null) delete d.checks[id]; else d.checks[id] = o.prev[id]; }
+    else if (o.t === "weight") { const cw = S.weights.find(w => w.d === o.k)?.kg ?? null; if (o.val != null && cw !== o.val) { if (cw !== (o.prev ?? null)) kept++; continue; } S.weights = S.weights.filter(w => w.d !== o.k); if (o.prev != null) S.weights.push({ d: o.k, kg: o.prev, ...(o.prevSrc ? { src: o.prevSrc } : {}) }); }
+    else if (o.t === "waist") { const cw = S.waist.find(w => w.d === o.k)?.cm ?? null; if (o.val != null && cw !== o.val) { if (cw !== (o.prev ?? null)) kept++; continue; } S.waist = S.waist.filter(w => w.d !== o.k); if (o.prev != null) S.waist.push({ d: o.k, cm: o.prev }); }
     else if (o.t === "mem") MEM = MEM.filter(m => m.id !== o.id);
     else if (o.t === "memDel") MEM.splice(Math.min(o.i, MEM.length), 0, o.item);
   }
+  memo = null; return kept;
 }
+// Chaque outil lit l'état à jour : les calculs gardés en mémoire (agenda, portions) sont refaits avant et après lui.
 function runTool(u, R) {
+  memo = null;
   try {
     const f = COACH_RUN[u.name]; if (!f) throw tErr(`Outil inconnu : ${u.name}`);
     if (!u.input || typeof u.input !== "object" || Array.isArray(u.input)) throw tErr("Entrée illisible : renvoie l'appel complet.");
     return { type: "tool_result", tool_use_id: u.id, content: String(f(u.input, R) ?? "OK").slice(0, 8000) };
   } catch (e) { return { type: "tool_result", tool_use_id: u.id, is_error: true, content: e.tool ? e.message : "Erreur dans l'app : " + String(e?.message || e).slice(0, 200) }; }
+  finally { memo = null; }
 }
 
 /* ---------- Un tour de conversation : question → outils → réponse ---------- */
@@ -1828,6 +2334,9 @@ function composerSync() {
 function memSheet() {
   sheet(`<h3>Ce que ton coach retient</h3><p class="sm mut" style="margin:-6px 2px 12px">En plus de tout ce qui est noté dans l'app. Il relit ces faits à chaque message. Dis-lui « retiens que… » ou « oublie que… ».</p>
   <div class="list">${MEM.length ? MEM.map(m => `<div class="item"><span class="grow sm">${esc(m.text)}</span><button class="round" style="height:34px;min-width:34px" data-act="memDel" data-id="${esc(m.id)}" aria-label="Oublier">×</button></div>`).join("") : `<div class="empty">Rien pour l'instant.</div>`}</div>
+  ${S.prefs.train || S.prefs.bed || consOn(today()).length ? `<div class="lbl" style="margin:14px 2px 8px">Ton agenda en tient compte</div><div class="list">
+    ${[["train", "Séance d'habitude à "], ["bed", "Coucher vers "]].filter(([f]) => S.prefs[f]).map(([f, l]) => `<div class="item"><span class="grow sm">${l}${hmTxt(S.prefs[f])}</span><button class="round" style="height:34px;min-width:34px" data-act="prefDel" data-f="${f}" aria-label="Oublier">×</button></div>`).join("")}
+    ${consOn(today()).map(c => `<div class="item"><span class="grow sm">${esc(c.text)} : ${c.ex.map(n => exOf(n)?.alt ? `${esc(n)} → ${esc(exOf(n).alt)}` : `${esc(n)} à éviter`).join(", ")}<br><span class="xs mut">jusqu'au ${shortDate(c.until)}</span></span><button class="round" style="height:34px;min-width:34px" data-act="consDel" data-id="${esc(c.id)}" aria-label="Lever">×</button></div>`).join("")}</div>` : ""}
   <button class="cta soft sm" data-act="chatClear">Effacer la conversation</button><p class="xs mut" style="margin:8px 2px 0">Efface les messages. Tes données et ce qu'il retient restent.</p>`);
 }
 // keep = false (message envoyé) : on coupe sans laisser la fin de la dictée réécrire la zone de saisie.
@@ -1883,6 +2392,7 @@ const GTY = { running: "Course", trail_running: "Trail", treadmill_running: "Cou
 const gTy = a => GTY[a.ty] || (a.ty ? cap(a.ty.replace(/_/g, " ")) : "Activité");
 const HRV_FR = { BALANCED: "équilibrée", UNBALANCED: "déséquilibrée", LOW: "basse", POOR: "faible" };
 const STRESS_FR = { calm: "calme", balanced: "équilibré", stressful: "stressé", very_stressful: "très stressé" };
+const garHas = r => isObj(r) && ((r.st || 0) > 0 || !!r.rhr || !!r.sl); // un jour où la montre a vraiment envoyé quelque chose
 const GMISS = { days: "pas et journée", sleep: "sommeil", hrv: "VFC", acts: "activités", weight: "pesées" };
 
 /* ---------- Ce que Garmin envoie (schéma officiel) → ce que l'app garde ---------- */
@@ -1928,16 +2438,21 @@ function garMerge(j, from, to) {
     if (j.acts.length < 100) for (const id in g.a) { const a = g.a[id]; if (a.cd > from && a.cd < to && !seen.has(id)) delete g.a[id]; }
   }
   // Pesées de sa balance Garmin : la première de la journée (celle du matin), jamais par-dessus une pesée notée à la main,
-  // jamais réimportée si tu l'as effacée ou corrigée.
-  for (const s of arr(j.weight?.dailyWeightSummaries)) {
-    const k = s?.summaryDate; if (!ok(k) || k > today() || k < startKey() || g.w.includes(k) || S.weights.some(w => w.d === k)) continue;
+  // jamais réimportée si tu l'as effacée ou corrigée dans l'app.
+  const wd = Array.isArray(j.weight?.dailyWeightSummaries) ? j.weight.dailyWeightSummaries : null, got = new Map();
+  for (const s of wd || []) {
+    const k = s?.summaryDate; if (!ok(k)) continue;
     const ms = arr(s.allWeightMetrics).filter(isObj), list = ms.length ? ms : isObj(s.latestWeight) ? [s.latestWeight] : [];
     const tOf = x => { const t = gTs(x.timestampGMT ?? x.date); return Number.isFinite(t) ? t : Infinity; };
     const first = list.filter(x => gP(x.weight)).sort((a, b) => tOf(a) - tOf(b))[0];
     let kg = gP(first?.weight); if (!kg) continue; if (kg > 1000) kg /= 1000; kg = Math.round(kg * 10) / 10; // en grammes chez certains comptes
-    if (kg < 30 || kg > 300) continue;
-    S.weights.push({ d: k, kg, src: "garmin" }); g.w.push(k); nw++;
+    if (kg >= 30 && kg <= 300) got.set(k, kg);
   }
+  // Corrigée ou effacée dans Garmin Connect (quelqu'un d'autre sur la balance…) : suivie ici aussi, tant que tu n'y as pas touché dans l'app.
+  // Effacée : seulement les jours du milieu de la plage relue, et la liste complète reçue.
+  if (wd) for (const w of S.weights.filter(x => x.src === "garmin" && x.d > from && x.d < to)) { const kg = got.get(w.d);
+    if (kg == null) { S.weights = S.weights.filter(x => x !== w); g.w = g.w.filter(x => x !== w.d); } else if (kg !== w.kg) w.kg = kg; }
+  for (const [k, kg] of got) { if (k > today() || k < startKey() || g.w.includes(k) || S.weights.some(w => w.d === k)) continue; S.weights.push({ d: k, kg, src: "garmin" }); g.w.push(k); nw++; }
   const lim = addDays(to, -400);
   for (const k in g.d) if (k < lim) delete g.d[k];
   for (const id in g.a) if (!(g.a[id].cd >= lim)) delete g.a[id];
@@ -1958,7 +2473,11 @@ function garSync(force) {
       // plusieurs jours d'un coup, en retard.
       const to = keyOf(new Date()), min = addDays(to, -27), tos = isObj(S.gar?.tos) ? S.gar.tos : {}, marks = Object.keys(GMISS).map(n => tos[n]);
       let from = marks.every(m => typeof m === "string" && m <= to) ? addDays(marks.sort()[0], -2) : min;
-      if (from > addDays(to, -6)) from = addDays(to, -6); if (from < min) from = min;
+      if (from > addDays(to, -6)) from = addDays(to, -6);
+      // Montre muette quelques jours (oubliée, Bluetooth coupé) : elle envoie tout d'un coup plus tard. On relit donc depuis le dernier
+      // jour où elle a vraiment envoyé quelque chose (27 jours au plus) : jamais de trou dans tes pas, ton sommeil, tes pesées.
+      const last = Object.keys(S.gar?.d || {}).filter(k => k <= to && garHas(S.gar.d[k])).sort().pop(); if (last && addDays(last, -1) < from) from = addDays(last, -1);
+      if (from < min) from = min;
       const tokOk = !!c.token && (+c.exp || 0) - Date.now() > 3600e3;
       const call = async withKey => {
         const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 30000);
@@ -2183,7 +2702,7 @@ const A = {
   startPlain: d => { closeSheet(); startWorkout(d.id, "vide"); },
   startLate: d => { closeSheet(); startWorkout(d.id, "ok", true); },
   sec: d => { S.ui.sec = d.s; save(); render(); scrollTo(0, 0); },
-  bilan: d => { S.ui.bil = d.b; S.ui.boff = 0; S.ui.sec = "bil"; save(); if (d.go || tab !== "track") { closeSheet(); go("track"); } else render(); },
+  bilan: d => { S.ui.bil = d.b; S.ui.boff = Math.max(0, +d.off || 0); S.ui.sec = "bil"; save(); if (d.go || tab !== "track") { closeSheet(); go("track"); } else render(); },
   bilNav: d => { S.ui.boff = Math.max(0, (S.ui.boff || 0) + +d.n); save(); render(); },
   refeedAsk: () => { const r = refeedRule(); sheet(`<h3>${esc(r.t)}</h3>${note("info", esc(r.d))}<div style="height:10px"></div>${note("warn", "Vertiges, malaise, soif intense : ce n'est plus une question de calories. Médecin, sans attendre.")}<div style="height:14px"></div><button class="cta acc sm" data-act="doRefeed">Appliquer pendant 7 jours</button>`); },
   doRefeed: () => { closeSheet(); act("Semaine de récupération appliquée", () => { archive("refeeds", S.refeed, addDays(today(), -1)); S.refeed = { from: today(), to: addDays(today(), 6) }; }); },
@@ -2245,7 +2764,20 @@ const A = {
   kcalMode: d => { S.ui.kcal = d.m; save(); render(); },
   mealSubmit: () => submitMeal(),
   quick: d => submitMeal(d.q, true),
-  eatPlan: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id); if (!x) return; act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} (plan)`, kcal: x.kcal, prot: x.p, carbs: x.c, fat: x.f, time: mealTime(x.time), planId: x.id })); },
+  eatPlan: d => { const k = cur(), x = (k === today() ? liveMeals(k) : dayPlan(k)).meals.find(y => y.id === d.id); if (!x) return; // aujourd'hui : les portions ajustées
+    act(`${x.slot} noté ✓`, () => { ovSet(k, o => { if (o.skip) o.skip = o.skip.filter(i => i !== x.id); }); day().meals.push({ id: uid(), name: `${x.slot} (plan)`, kcal: x.kcal, prot: x.p, carbs: x.c, fat: x.f, time: mealTime(x.time), planId: x.id, ...(x.live ? { adj: x.live.map(chgTxt).join(", ") } : {}) }); }); },
+  skipMeal: d => { const k = cur(), x = dayPlan(k).meals.find(y => y.id === d.id); if (!x || k > today()) return; act(k === today() ? `Sauté : ${x.slot} · la suite s'ajuste` : `Sauté : ${x.slot} (${dayName(k)})`, () => ovSet(k, o => { o.skip = [...new Set([...(o.skip || []), x.id])]; })); },
+  unskip: d => { const k = cur(); act("Repas remis dans ta journée", () => ovSet(k, o => { if (o.skip) o.skip = o.skip.filter(i => i !== d.id); })); },
+  notClaim: d => { const x = day().meals.find(y => y.id === d.id); if (x) act("Compté en plus du plan", () => { x.extra = true; }); },
+  adaptSheet: () => adaptSheet(),
+  setTime: () => { const v = val("adT"); if (!/^\d{2}:\d{2}$/.test(v)) { toast("Choisis une heure."); return; } closeSheet(); act(`Séance à ${hmTxt(v)} : ta journée est recalée`, () => ovSet(today(), o => { o.time = v; })); },
+  setMode: d => { if (!MODEW[d.m]) return; closeSheet(); act(`Séance ${MODEW[d.m]}`, () => ovSet(today(), o => { o.mode = d.m; o.modeWhy = null; })); },
+  dayOff: d => { const k = today(); if (peek(k).workout || S.active) { toast("Séance déjà faite ou en cours aujourd'hui."); return; } closeSheet();
+    act(null, () => ovSet(k, o => { o.off = OFFW[d.r] ? d.r : "repos"; o.session = null; o.time = null; o.mode = null; })); const nx = agenda(k).next; toast(nx ? `Repos noté. ${nx.pd.name} passe à ${dayName(nx.k)}.` : "Repos noté.", true); },
+  dayOn: () => { const k = cur(); act(k === today() ? "Séance remise aujourd'hui" : "Repos enlevé", () => ovSet(k, o => { o.off = null; })); },
+  offPast: () => { const k = cur(); if (k >= today()) return; sheet(`<h3>Pas de séance ce jour-là</h3><p class="sm mut" style="margin:-6px 2px 14px">${longDate(k)}. Tes bilans le compteront comme un repos, pas comme une séance ratée. La séance reste à faire : la suite reste décalée.</p><div class="btns">${["malade", "blesse", "indispo", "ferme", "repos", "voyage"].map(r => `<button class="btn" data-act="dayOffPast" data-r="${r}">${cap(OFFW[r])}</button>`).join("")}</div>`); },
+  dayOffPast: d => { const k = cur(); if (k >= today()) return; closeSheet(); act("Repos noté pour ce jour-là", () => ovSet(k, o => { o.off = OFFW[d.r] ? d.r : "repos"; })); },
+  noMakeup: () => act("OK : tu restes au plan", () => ovSet(today(), o => { o.nomake = true; })),
   swapMeal: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id), sw = PLAN.nutrition.swaps.filter(s => s.meals.includes(d.id));
     sheet(`<h3>Remplacer · ${esc(x.slot)}</h3><p class="sm mut" style="margin:-6px 2px 12px">Les équivalences de ton plan : mêmes calories, mêmes protéines.</p>${sw.map((s, si) => `<div class="card tight"><div class="lbl">${esc(s.from)}</div>${s.to.map((t, ti) => `<button class="check" data-act="doSwap" data-id="${d.id}" data-s="${si}" data-t="${ti}"><span class="box">${I.check}</span><span class="grow b">${esc(t)}</span></button>`).join("")}</div>`).join("")}`); },
   doSwap: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id), s = PLAN.nutrition.swaps.filter(q => q.meals.includes(d.id))[+d.s], to = s.to[+d.t], mac = s.macros || { kcal: x.kcal, p: x.p, c: x.c, f: x.f };
@@ -2258,14 +2790,14 @@ const A = {
   saveMeal: d => { const m = { name: val("eName").trim() || "Repas", kcal: num("eKcal") || 0, prot: num("eProt") || 0, carbs: num("eCarbs") || 0, fat: num("eFat") || 0, time: val("eTime") || (past() ? pastTime() : nowHM()), ecart: !!document.getElementById("eEcart")?.checked };
     closeSheet(); act(d.id ? "Modifié" : "Ajouté", () => { const x = day().meals.find(y => y.id === d.id); if (x) Object.assign(x, m, x.name !== m.name ? { food: norm(m.name) } : {}); else day().meals.push({ id: uid(), ...m, food: norm(m.name) }); }); },
   delMeal: d => { closeSheet(); act("Supprimé", () => { const x = day(); x.meals = x.meals.filter(m => m.id !== d.id); }); },
-  applyAdj: () => { const A0 = analysis(), r = A0.rule; if (!r?.kcal) return; act("Plan ajusté", () => S.adjust.push({ id: uid(), phase: A0.ph.id, meal: r.meal || (/collation/i.test(r.do) ? "m3" : "m4"), kcal: r.kcal, c: r.c || 0, text: r.do, d: today() })); },
+  applyAdj: () => { const D = decide(); if (D.verdict !== "adjust") return; closeSheet(); act(D.action.type === "remove" ? "Retour au plan de base" : "Plan ajusté pour la semaine", () => applyDecision(D)); },
   rmAdj: d => act("Ajustement retiré", () => { const x = S.adjust.find(y => y.id === d.id); if (!x) return; if (!x.d || x.d >= today()) S.adjust = S.adjust.filter(y => y !== x); else x.end = today(); }), // les jours passés gardent leur plan
   unlock: async () => { const code = val("codeIn"); if (!code.trim() || busy) return; busy = true; render(); restore("codeIn", code);
     try { const p = await decryptPlan(code); S.plan = p; PLAN = p; planSrc = "local"; locked = false; busy = false; S.ui.demo = false; save(); lastTab = null; go("today"); toast(`Programme déverrouillé. Salut ${p.owner || ""} 👋`); }
     catch (e) { busy = false; render(); restore("codeIn", code); toast("Code incorrect. Vérifie les 5 mots."); } },
   demo: () => { locked = false; S.ui.demo = true; save(); go("today"); },
   relock: () => { closeSheet(); locked = true; render(); },
-  export: async () => { const blob = new Blob([JSON.stringify({ ...S, _coach: { mem: MEM, view: CH.view.slice(-200) } })], { type: "application/json" }), file = new File([blob], "coach-" + today() + ".json", { type: "application/json" });
+  export: async () => { const blob = new Blob([JSON.stringify({ ...S, _at: Date.now(), _coach: { mem: MEM, view: CH.view.slice(-200) } })], { type: "application/json" }), file = new File([blob], "coach-" + today() + ".json", { type: "application/json" });
     const done = () => { S.ui.lastBackup = today(); delete S.ui.backupSnooze; save(); render(); toast("Sauvegarde faite. Garde le fichier dans Fichiers ou iCloud Drive."); };
     if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: "Sauvegarde Coach" }); done(); return; } catch (e) { if (e.name === "AbortError") return; } }
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); done(); },
@@ -2279,6 +2811,12 @@ const A = {
   },
   backupLater: () => { S.ui.backupSnooze = today(); save(); render(); },
   import: () => document.getElementById("imp")?.click(),
+  doRestore: () => { const x = pendingRestore; pendingRestore = null; closeSheet(); if (!x) return; if (chatBusy) { toast("Attends la fin de la réponse du coach."); return; }
+    const cc = x._coach, m0 = MEM, c0 = CH, p0 = PLAN, ps0 = planSrc; delete x._coach; delete x._at;
+    act(null, () => { S = migrate(x); if (S.plan) { PLAN = S.plan; planSrc = "local"; } });
+    if (isObj(cc) && Array.isArray(cc.mem) && Array.isArray(cc.view)) { MEM = cc.mem.filter(isObj); CH = { v: 1, seg: null, view: cc.view.filter(isObj) }; memSave(); chatSave(); render(); }
+    undoMore = { snap: undoSnap, fn: () => { MEM = m0; CH = c0; memSave(); chatSave(); PLAN = S.plan || p0; planSrc = S.plan ? "local" : ps0; } };
+    toast("Données restaurées", true, 8000); },
   askCoach: () => Host.sample?.api ? go("coach") : coachSheet(),
   askCoachOld: () => coachSheet(),
   chatSend: () => {
@@ -2294,13 +2832,16 @@ const A = {
   chatUndo: d => {
     const m = CH.view.find(x => x.id === d.id); if (!m || m.undone || !m.ops?.length) return;
     const dead = new Set(); for (const x of CH.view) if (x.undone) for (const o of x.ops || []) { if (o.t === "meal" || o.t === "act") dead.add(o.id); if (o.t === "workout") (o.added || []).forEach(id => dead.add(id)); }
-    undoOps(m.ops, dead); m.undone = true; (CH.undone ||= []).push(m.acts.map(a => `${a.k} ${a.txt}`).join(", ").slice(0, 400));
-    save(); memSave(); chatSave(); render(); toast("Annulé : retiré de l'app");
+    const kept = undoOps(m.ops, dead); m.undone = true; (CH.undone ||= []).push((m.acts.map(a => `${a.k} ${a.txt}`).join(", ").slice(0, 380) + (kept ? " (en partie : ce qui a changé depuis est gardé)" : "")));
+    save(); memSave(); chatSave(); render(); toast(kept ? "Annulé, sauf ce que tu as changé depuis" : "Annulé : retiré de l'app");
   },
   chatSee: d => { if (d.t === "coach") { memSheet(); return; } sel = d.k === today() ? null : d.k; go(d.t); },
   chatMic: () => micToggle(),
   coachMem: () => memSheet(),
   memDel: d => { const i = MEM.findIndex(m => m.id === d.id); if (i < 0) return; const [m] = MEM.splice(i, 1); memSave(); (CH.undone ||= []).push(`fait effacé de ta mémoire : « ${m.text} »`); chatSave(); memSheet(); render(); },
+  prefDel: d => { if (!S.prefs[d.f]) return; delete S.prefs[d.f]; (CH.undone ||= []).push(d.f === "train" ? "heure de séance habituelle oubliée" : "heure de coucher oubliée"); save(); chatSave(); memSheet(); render(); },
+  consDel: d => { const c = S.cons.find(x => x.id === d.id); if (!c) return; S.cons = S.cons.filter(x => x !== c); (CH.undone ||= []).push(`contrainte levée : « ${c.text} »`); save(); chatSave(); memSheet(); render(); toast("Ces exercices reviennent dans tes séances."); },
+  stopDeload: () => { closeSheet(); act("Fin de la semaine allégée", () => { archive("deloads", S.deload, addDays(today(), -1)); S.deload = null; }); },
   chatClear: () => sheet(`<h3>Effacer la conversation ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Les messages disparaissent. Tout ce qui est noté dans l'app reste, et ce qu'il retient aussi.</p><button class="cta acc sm" data-act="doChatClear">Effacer</button><div style="height:8px"></div><button class="cta soft sm" data-act="closeSheet">Garder</button>`),
   doChatClear: () => { if (chatBusy) { toast("Attends la fin de sa réponse."); return; } CH = { v: 1, seg: null, view: [] }; chatReply = null; chatSave(); closeSheet(); render(); toast("Conversation effacée"); },
   delAct: d => act("Activité supprimée", () => { const x = day(cur()); x.acts = (x.acts || []).filter(a => a.id !== d.id); }),
@@ -2385,15 +2926,27 @@ function pop(d) {
   const n = sel && document.querySelector(sel); if (!n) return;
   const box = d.act === "set" ? n.closest(".srow") : n; if (box?.classList.contains(d.act === "set" ? "done" : "on")) box.classList.add("pop");
 }
+// Restaurer : d'abord ce que contient la sauvegarde face à ce qu'il y a dans l'app. Rien n'est remplacé sans ton oui.
+let pendingRestore = null;
+function dataOf(x) { const ks = Object.keys(isObj(x.days) ? x.days : {}).filter(k => { const d = x.days[k]; return isObj(d) && ((Array.isArray(d.meals) && d.meals.length) || (Array.isArray(d.sets) && d.sets.length) || d.workout); }).sort();
+  return { ks, n: ks.length, first: ks[0], last: ks[ks.length - 1], wo: ks.filter(k => x.days[k].workout).length, w: Array.isArray(x.weights) ? x.weights.length : 0 }; }
+const dataLine = (b, empty) => b.n ? `${plural(b.n, "jour noté", "jours notés")}, du ${shortDate(b.first)} au ${shortDate(b.last)} · ${plural(b.wo, "séance")} · ${plural(b.w, "pesée")}` : empty;
+function restoreSheet(x) {
+  const b = dataOf(x), c = dataOf(S), lost = c.ks.filter(k => !b.last || k > b.last).length, at = +x._at > 0 ? keyOf(new Date(+x._at)) : null; pendingRestore = x;
+  sheet(`<h3>Restaurer cette sauvegarde ?</h3><p class="sm mut" style="margin:-6px 2px 12px">Tout ce qui est dans l'app est remplacé par la sauvegarde${isObj(x._coach) ? ", la conversation et la mémoire du coach aussi" : ""}. Tes photos restent.</p>
+    <div class="rule"><b>La sauvegarde${at ? ` du ${longDate(at).toLowerCase()}` : ""}</b>${dataLine(b, "Aucun jour noté.")}</div>
+    <div class="rule"><b>Ton app maintenant</b>${dataLine(c, "Rien de noté pour l'instant.")}</div>
+    ${lost ? note("warn", `<b>Tu perdrais ${plural(lost, "jour noté", "jours notés")}</b> : la sauvegarde s'arrête ${b.last ? `au ${shortDate(b.last)}` : "avant"}. Dans le doute, garde tes données.`) + '<div style="height:12px"></div>' : ""}
+    <button class="cta ${lost ? "soft" : "acc"} sm" data-act="doRestore">Remplacer par la sauvegarde</button><div style="height:8px"></div><button class="cta ${lost ? "acc" : "soft"} sm" data-act="closeSheet">Garder mes données</button>`);
+}
 document.addEventListener("change", e => {
   const el = e.target;
   if (el.dataset?.change === "statEx") { statEx = el.value; render(); }
   if (el.dataset?.change === "cmpA" || el.dataset?.change === "cmpB") { S.ui[el.dataset.change === "cmpA" ? "ca" : "cb"] = el.value; save(); cmpSheet(); }
   if (el.id === "photoIn" && el.files?.[0]) addPhoto(el.files[0]);
   if (el.id === "dayIn" && el.value) setDay(el.value);
-  if (el.id === "imp" && el.files?.[0]) { if (chatBusy) { toast("Attends la fin de la réponse du coach."); el.value = ""; return; } const r = new FileReader(); r.onload = () => { try { const s = JSON.parse(r.result); if (!s.days) throw 0; closeSheet(); const cc = s._coach; delete s._coach;
-    if (cc && Array.isArray(cc.mem) && Array.isArray(cc.view)) { MEM = cc.mem; CH = { v: 1, seg: null, view: cc.view }; memSave(); chatSave(); }
-    act("Données restaurées", () => { S = migrate(s); if (S.plan) { PLAN = S.plan; planSrc = "local"; } }); } catch (x) { toast("Fichier invalide."); } }; r.readAsText(el.files[0]); }
+  if (el.id === "imp" && el.files?.[0]) { if (chatBusy) { toast("Attends la fin de la réponse du coach."); el.value = ""; return; } const f = el.files[0], r = new FileReader(); el.value = ""; // le même fichier peut être rechoisi
+    r.onload = () => { let x; try { x = JSON.parse(r.result); } catch (e) {} if (!isObj(x) || !isObj(x.days)) { toast("Fichier invalide : ce n'est pas une sauvegarde de Coach."); return; } restoreSheet(x); }; r.readAsText(f); }
 });
 document.addEventListener("keydown", e => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
@@ -2404,9 +2957,9 @@ document.addEventListener("keydown", e => {
   if (e.target.id === "garKeyIn") { e.preventDefault(); A.garSave(); }
 });
 document.addEventListener("input", e => { if (e.target.id === "cmpR") { const v = +e.target.value; document.getElementById("cmpB")?.style.setProperty("clip-path", `inset(0 ${100 - v}% 0 0)`); document.getElementById("cmpL")?.style.setProperty("left", v + "%"); } if (e.target.tagName === "TEXTAREA") { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; } });
-document.getElementById("toastUndo").onclick = () => { if (undoSnap) { const g = S.gar, gw = S.weights.filter(w => w.src === "garmin"); S = JSON.parse(undoSnap); undoSnap = null;
-    // Annuler ton dernier geste ne doit pas effacer ce que la montre a envoyé entre-temps.
-    if (g) { S.gar = g; for (const w of gw) if (!S.weights.some(x => x.d === w.d)) S.weights.push(w); } save(); render(); } document.getElementById("toast").classList.remove("show"); };
+document.getElementById("toastUndo").onclick = () => { if (undoSnap) { const sn = undoSnap, full = undoMore?.snap === sn, g = S.gar, gw = S.weights.filter(w => w.src === "garmin"); S = JSON.parse(sn); undoSnap = null;
+    // Annuler ton dernier geste ne doit pas effacer ce que la montre a envoyé entre-temps. Une restauration annulée, elle, remet tout comme avant.
+    if (full) undoMore.fn(); else if (g) { S.gar = g; for (const w of gw) if (!S.weights.some(x => x.d === w.d)) S.weights.push(w); } undoMore = null; save(); render(); } document.getElementById("toast").classList.remove("show"); };
 document.getElementById("sheetBg").onclick = closeSheet;
 document.addEventListener("focusin", e => { if (e.target.id === "chatIn") { document.body.classList.add("kb"); setTimeout(() => chatScroll(true), 350); } });
 document.addEventListener("focusout", e => { if (e.target.id === "chatIn") setTimeout(() => { if (document.activeElement?.id !== "chatIn") { const st = chatStick; document.body.classList.remove("kb"); if (st) chatScroll(true); } }, 100); });
@@ -2422,6 +2975,7 @@ const swSafe = () => !chatBusy && !busy && !recOn && !dictating && !document.get
 function swApply(force) {
   if (!swNew || !swSafe() || (!force && touched)) return;
   try { if (Date.now() - (+localStorage.getItem("coach.swr") || 0) < 120000) return; localStorage.setItem("coach.swr", String(Date.now())); } catch (e) { return; }
+  try { sessionStorage.setItem("coach.view", JSON.stringify({ tab, sel, at: Date.now() })); } catch (e) {} // tu retrouves l'onglet et le jour où tu étais
   location.reload();
 }
 function swCheck(upd) { try { navigator.serviceWorker?.getRegistration?.().then(r => { if (upd) r?.update().catch(() => {}); (navigator.serviceWorker.controller || r?.active)?.postMessage("check"); }).catch(() => {}); } catch (e) {} }
@@ -2439,6 +2993,9 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
 
 (async () => {
   await loadPlan();
+  // Rechargé pour une mise à jour pendant que l'app dormait : même onglet ; même jour s'il y a moins de 30 min (sinon aujourd'hui, comme au retour d'arrière-plan).
+  try { const v = JSON.parse(sessionStorage.getItem("coach.view") || "null"), age = Date.now() - (+v?.at || 0); sessionStorage.removeItem("coach.view");
+    if (v && age < 12 * 3600e3) { if (TABS.some(x => x[0] === v.tab)) tab = v.tab; if (typeof v.sel === "string" && age < 30 * 60000 && /^\d{4}-\d{2}-\d{2}$/.test(v.sel) && v.sel < today()) sel = v.sel; } } catch (e) {}
   if (S.active) tab = "gym";
   try { if (!window.indexedDB) photosOK = false; else await Promise.race([PDB.open(), new Promise((_, rej) => setTimeout(() => rej(0), 3000))]); } catch (e) { photosOK = false; }
   aiBoot();

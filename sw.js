@@ -1,4 +1,4 @@
-const CACHE = "coach-v12";
+const CACHE = "coach-v13";
 const FONTS = ["BarlowCondensed-500", "BarlowCondensed-600", "BarlowCondensed-700", "BarlowCondensed-700i", "BarlowCondensed-800", "BarlowCondensed-800i", "Figtree-400-800"].map(f => `fonts/${f}.woff2`);
 const FILES = ["index.html", "app.js", "data.js", "plan.enc", "manifest.json", "icon-180.png", "icon-512.png", "vendor/anthropic.js", ...FONTS];
 const CORE = ["index.html", "app.js", "data.js", "plan.enc"];
