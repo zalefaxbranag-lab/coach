@@ -756,7 +756,7 @@ function checkpointPopup() {
 
 /* ================= Vues ================= */
 let tab = "today", statEx = null, busy = false, pad0 = null, lastTab = null, openDay = null, dictating = false;
-const TABS = [["today", "Aujourd'hui", I.home], ["gym", "Séance", I.gym], ["food", "Repas", I.food], ["track", "Suivi", I.chart]];
+const TABS = [["today", "Aujourd'hui", I.home], ["gym", "Séance", I.gym], ["food", "Repas", I.food], ["coach", "Coach", I.spark], ["track", "Suivi", I.chart]];
 function phaseChip(k) {
   const ph = phaseOf(k); if (!ph) return k < PLAN.phases[0].from ? `<span class="chip">Départ le ${shortDate(PLAN.phases[0].from)}</span>` : "";
   if (PLAN.demo) return `<span class="chip">Démo</span>`;
@@ -808,11 +808,19 @@ function viewToday() {
     <div class="grow">${macroRow("Protéines", m.protein, dp.p, "var(--p)")}${macroRow("Glucides", m.carbs, dp.c, "var(--c)")}${macroRow("Lipides", m.fat, dp.f, "var(--f)")}</div></div>
   </button>
   ${adv ? note("ai", esc(adv)) : ""}${tips.slice(0, 2).map(t => note(t.k, t.t)).join("")}
-  <div style="height:12px"></div>${mealInput(false)}
+  <div style="height:12px"></div>${Host.sample?.api ? coachCard(k) : mealInput(false)}
+  ${d.acts?.length ? `<h2>Activité <small>${[sum(d.acts, a => a.min) ? int(sum(d.acts, a => a.min)) + " min" : "", sum(d.acts, a => a.steps) ? int(sum(d.acts, a => a.steps)) + " pas" : ""].filter(Boolean).join(" · ")}</small></h2><div class="list">${d.acts.slice().sort((a, b) => tOrd(a.time || "23:59") - tOrd(b.time || "23:59")).map(a => `<div class="item"><span class="grow"><span class="b">${esc(a.label || KINDS[a.kind] || "Activité")}</span><span class="sm mut" style="display:block">${esc([a.time, a.min ? a.min + " min" : "", a.km ? fmt(a.km) + " km" : "", a.steps ? int(a.steps) + " pas" : "", a.kcal ? int(a.kcal) + " kcal" : ""].filter(Boolean).join(" · "))}</span></span><button class="round sm" data-act="delAct" data-id="${a.id}" aria-label="Supprimer">×</button></div>`).join("")}</div>` : ""}
   <h2>Tes habitudes <small>${hs.filter(h => habitDone(h, k)).length}/${hs.length}</small></h2>
   <div class="tiles">${hs.map(h => `<button class="tile ${habitDone(h, k) ? "on" : ""}" data-act="habit" data-id="${h.id}"><span class="ic">${habitDone(h, k) ? I.check : I[h.icon] || I.check}</span>${nb(h.label)}</button>`).join("")}</div>
   ${rem.length ? `<h2>Rappels</h2>${rem.map(r => note("info", esc(r.text), /photo/i.test(r.text) ? I.camera : I.bell)).join("")}` : ""}
-  ${Host.sample && !p ? `<div style="height:16px"></div><button class="cta soft" data-act="askCoach">${I.spark} Demander au coach</button>` : ""}`;
+  ${Host.sample && !p && !Host.sample.api ? `<div style="height:16px"></div><button class="cta soft" data-act="askCoach">${I.spark} Demander au coach</button>` : ""}`;
+}
+// Accueil : une seule entrée pour tout raconter au coach ; il remplit repas, séance, marche, habitudes et pesée.
+function coachCard(k) {
+  const last = [...CH.view].reverse().find(m => m.r === "co" && m.text && !m.pending);
+  return `<button class="card tap coachcard" data-act="go" data-t="coach" style="text-align:left;width:100%"><div class="row" style="gap:12px;align-items:center"><span class="cic">${I.spark}</span>
+    <span class="grow"><span class="b" style="display:block">${k !== today() ? `Raconte le ${shortDate(k)} au coach` : "Raconte ta journée au coach"}</span><span class="sm mut" style="display:block;margin-top:2px">${last ? esc(last.text.replace(/\s+/g, " ").slice(0, 90)) + (last.text.length > 90 ? "…" : "") : "Repas, séance, marche, habitudes, pesée : dis-le comme tu parles, il remplit tout."}</span></span>
+    <span class="mut" style="font-size:22px">›</span></div></button>`;
 }
 function viewGym() {
   if (S.active) return viewLive();
@@ -1166,6 +1174,418 @@ Poids moyen 7 j : ${A.a0 != null ? fmt(A.a0) + " kg" : "inconnu"}${A.loss1 != nu
 Question : """${q.slice(0, 500)}"""`);
 }
 
+/* ================= Coach : une conversation qui continue, une mémoire, et il remplit l'app ================= */
+// La transcription envoyée à l'API est gardée telle quelle, réflexion comprise, et seulement allongée : le cache d'Anthropic
+// et la réflexion d'Opus 5.5 restent valides d'un message à l'autre. Nouvelle session chaque jour (4 h) ou au-delà de
+// ~30 000 jetons, avec les derniers échanges repris en tête : la discussion reste logique et le coût reste bas.
+const CHATK = "coach.chat", MEMK = "coach.mem", FEATK = "coach.feat";
+const jget = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
+const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+let CH = (() => { const c = jget(CHATK, null); return c && Array.isArray(c.view) ? c : { v: 1, seg: null, view: [] }; })();
+let MEM = jget(MEMK, []); if (!Array.isArray(MEM)) MEM = [];
+let FEAT = { cache: true, bind: true, eager: true, ...jget(FEATK, {}) };
+let chatBusy = false, chatLive = "", chatStep = "", chatReply = null, chatStick = true;
+for (const m of CH.view) if (m.pending) { m.pending = false; if (!m.text) m.text = ""; m.err = "Interrompu avant la fin. Ce qui est listé est noté."; }
+function chatSave() { CH.view = CH.view.slice(-300); if (!jset(CHATK, CH)) { CH.seg = null; jset(CHATK, CH); } }
+const memSave = () => jset(MEMK, MEM);
+const hashStr = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
+const KINDS = { marche: "Marche", course: "Course", velo: "Vélo", natation: "Natation", sport: "Sport", autre: "Activité" };
+const actTxt = a => [a.time, a.label || KINDS[a.kind] || "Activité", a.min ? a.min + " min" : "", a.km ? fmt(a.km) + " km" : "", a.steps ? int(a.steps) + " pas" : ""].filter(Boolean).join(" · ");
+const tsOf = (k, t) => { const [y, m, d] = k.split("-").map(Number), [h, mi] = t.split(":").map(Number); return new Date(y, m - 1, d + (h < DAY_START ? 1 : 0), h, mi).getTime(); };
+const hmOfTs = ts => { const d = new Date(ts); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+
+/* ---------- Ce que le coach sait : le plan (fixe) et l'état de l'app (à chaque message) ---------- */
+function coachSystem() {
+  const P = PLAN, k0 = today(), fin = P.program.finishers || {};
+  const prog = P.program.days.map(d => `- [${d.id}] ${d.name} : ${d.exercises.map(e => `${e.name}${e.alt ? ` (ou ${e.alt})` : ""} ${schemeOf(exSets(e, k0), e.unit)}${e.unit === "sec" ? "" : " reps"}${e.perHand ? ", kg par main" : ""}`).join(" ; ")}${d.finish?.length ? ` | fin : ${d.finish.join(", ")}` : ""}`).join("\n");
+  const food = Object.entries(P.nutrition.days).map(([id, n]) => `- ${n.name} (${id}) : ${n.kcal} kcal, ${n.p} g P, ${n.c} g G, ${n.f} g L\n${n.meals.map(m => `  [${m.id}] ${m.time} ${m.slot}${m.post ? " (après la salle, obligatoire)" : ""} : ${m.items} — ${m.kcal} kcal, ${m.p} g P`).join("\n")}`).join("\n");
+  return `Tu es le coach sport et nutrition de ${P.owner || "l'utilisateur"}, dans son app Coach sur iPhone. Vous parlez dans une conversation qui continue : tu te souviens de ce qui a été dit plus haut et tu enchaînes logiquement, sans repartir de zéro.
+
+Comment tu réponds
+- Français, tutoiement, direct et concret. Court : 2 à 5 phrases ; une liste seulement si elle aide. Pas de titre.
+- Tu t'appuies sur son plan ci-dessous et tu ne contredis pas ses règles. Pas de conseil médical : symptôme inquiétant, médecin.
+- Chacun de ses messages commence par un bloc <etat> écrit par l'app, pas par lui : date, heure, ce qui est déjà noté, ce que tu sais de lui. C'est la vérité de l'app, fie-toi à lui plutôt qu'à tes souvenirs. S'il répond à un de tes messages précis, l'app l'indique en tête de son texte.
+
+Remplir l'app à sa place (le plus important)
+- Dès qu'il raconte ce qu'il a mangé, bu ou pris (créatine, café), sa séance, sa marche, ses pas, son poids, son tour de taille ou ses habitudes : tu le notes toi-même avec les outils, sans demander la permission. Il dicte souvent à la voix : devine le sens malgré les fautes de transcription.
+- La journée de l'app va de 4 h à 4 h : à 1 h du matin, « aujourd'hui » est encore la veille du calendrier. Convertis « ce matin », « hier », « vendredi » en date AAAA-MM-JJ avec <etat>. Jamais de date future.
+- Heures en HH:MM. Heure inconnue : celle du repas prévu qui correspond, sinon une heure plausible.
+- Repas : un élément par aliment, quantité dans le nom (« Avoine · 60 g »). Valeurs réalistes ; viande, riz et patate douce en poids cru sauf s'il dit « cuit ». S'il a mangé un repas du plan, mets son plan_meal_id. ecart = hors plan (sucré, alcool, fast-food, boisson énergisante).
+- Séance de muscu : log_workout avec les noms d'exercices du programme et seulement les séries faites. Charge inconnue : reprends celle de sa dernière séance (get_exercise) et dis-le.
+- Marche, pas, cardio hors séance : log_activity. Le tapis de fin de séance : finishers de log_workout.
+- Pas de doublon : regarde « Déjà noté » dans <etat>, ou get_day pour un autre jour. Pour corriger : update_meal, delete_entry, ou log_workout qui remplace les exercices du même nom.
+- S'il manque une info qui change beaucoup le résultat (quantité d'un plat calorique, charge d'un exercice), note ce qui est sûr puis pose UNE question courte. Quand il répond, complète sans renoter le reste.
+- Après avoir noté : une ligne qui résume, puis ton conseil ou ta question. L'app affiche aussi la liste exacte de ce que tu as noté, avec un bouton pour annuler.
+
+Mémoire
+- remember : un fait durable sur lui qui servira plus tard (préférences, contraintes, horaires habituels, matériel, douleur signalée, objectif perso). Pas ce que l'app enregistre déjà (repas, séances, pesées). forget : s'il dit que ce n'est plus vrai.
+
+Son plan
+Phases : ${P.phases.map(p => `${p.name} du ${p.from} au ${p.to} (journée ${p.day})`).join(" ; ")}.
+Programme, séances en rotation, identifiant entre crochets :
+${prog}
+Fins de séance : ${Object.entries(fin).map(([id, f]) => `${id} = ${f.label}`).join(" ; ") || "aucune"}.
+Règles d'entraînement : ${P.program.rules.map(r => r.t + " : " + r.d).join(" ")}
+Nutrition par type de journée, repas avec identifiant :
+${food}
+Règles nutrition : ${P.nutrition.rules.map(r => r.t).join(" ; ")}.
+${P.nutrition.cheat ? `Écart prévu : ${P.nutrition.cheat.label}, ${P.nutrition.cheat.perWeek} par semaine maximum, à la place du dîner.` : ""}
+Habitudes, identifiant = nom : ${P.habits.map(h => `${h.id} = ${h.label}${h.auto ? " (se coche avec log_body)" : ""}`).join(" ; ")}.`;
+}
+function dayLine(k, full) {
+  const d = peek(k), dp = dayPlan(k), m = macros(d.meals), w = S.weights.find(x => x.d === k), wa = S.waist.find(x => x.d === k);
+  const eaten = id => d.meals.some(x => x.planId === id);
+  const L = [`Objectifs : ${dp.kcal} kcal, ${dp.p} g P (${dp.name}). Repas prévus : ${dp.meals.map(x => `[${x.id}] ${x.time} ${x.slot}${eaten(x.id) ? " (noté)" : ""}`).join(", ")}.`,
+    `Déjà noté, repas : ${d.meals.length ? d.meals.slice().sort((a, b) => tOrd(a.time) - tOrd(b.time)).map(x => `[${x.id}] ${x.time} ${x.name} ${int(x.kcal)} kcal ${fmt(x.prot)} g P${x.ecart ? " écart" : ""}`).join(" ; ") : "rien"}. Total ${int(m.kcal)} kcal, ${int(m.protein)} g P, ${int(m.carbs)} g G, ${int(m.fat)} g L.`];
+  if (d.workout) { const by = {}; for (const s of d.sets) (by[s.ex] ||= []).push(`${s.reps}×${fmt(s.kg)}`);
+    L.push(`Séance : ${d.workout.name}${d.workout.start && d.workout.end ? ` de ${hmOfTs(d.workout.start)} à ${hmOfTs(d.workout.end)}` : ""} — ${full ? Object.entries(by).map(([n, a]) => `${n} ${a.join(", ")}`).join(" ; ") : `${d.sets.length} séries`}${Object.keys(d.workout.fin || {}).filter(f => d.workout.fin[f]).length ? `, fin : ${Object.keys(d.workout.fin).filter(f => d.workout.fin[f]).join(", ")}` : ""}.`); }
+  else L.push(S.active?.k === k ? "Séance : en cours de saisie dans l'app." : "Séance : aucune notée.");
+  if (d.acts?.length) L.push(`Activités : ${d.acts.map(a => `[${a.id}] ${actTxt(a)}`).join(" ; ")}.`);
+  L.push(`Habitudes : ${habitsFor(k).map(h => `${h.id} ${habitDone(h, k) ? "oui" : "non"}`).join(", ")}.${w ? ` Poids ${fmt(w.kg)} kg.` : ""}${wa ? ` Taille ${fmt(wa.cm)} cm.` : ""}`);
+  return L.join("\n");
+}
+function coachState(first, me) {
+  const t = today(), y = addDays(t, -1), h = new Date().getHours(), nx = sessionFor(t), und = CH.undone || [];
+  const shown = sel && cur() !== t ? `\nJour affiché dans l'app : ${longDate(cur())} (${cur()}) : il corrige peut-être ce jour-là.` : "";
+  if (!first) return `<etat>
+Maintenant : ${longDate(t)} (${t}), ${nowHM()}.${h < DAY_START ? ` Il est après minuit : pour l'app c'est encore le ${t}.` : ""}${shown}${und.length ? `\nIl a annulé ou effacé : ${und.join(" ; ")}. Ne le renote pas sans lui demander.` : ""}
+Aujourd'hui (${t}) :
+${dayLine(t, true)}${shown ? `\nJour affiché (${cur()}) :\n${dayLine(cur(), true)}` : ""}
+Ce que tu sais de lui : ${MEM.length ? MEM.map(m => `[${m.id}] ${m.text}`).join(" ; ") : "rien pour l'instant"}.
+Le reste (hier, jours d'avant, plan) : vu plus haut dans la conversation, ou get_day.
+</etat>`;
+  const week = Array.from({ length: 6 }, (_, i) => addDays(t, -2 - i)).map(k => { const d = peek(k), m = macros(d.meals), w = S.weights.find(x => x.d === k);
+    return `${k} : ${d.meals.length ? `${int(m.kcal)} kcal, ${int(m.protein)} g P` : "repas non notés"}${d.workout ? `, séance ${d.workout.name}` : ""}${d.acts?.length ? `, ${d.acts.map(actTxt).join(" + ")}` : ""}${w ? `, ${fmt(w.kg)} kg` : ""}`; }).join("\n");
+  const prev = first ? CH.view.filter(m => m !== me && m.text && !m.pending && m.r).slice(-12) : [];
+  return `<etat>
+Maintenant : ${longDate(t)} (${t}), ${nowHM()}.${h < DAY_START ? ` Il est après minuit : pour l'app c'est encore le ${t}.` : ""}${shown}
+Ce que tu sais de lui : ${MEM.length ? MEM.map(m => `[${m.id}] ${m.text}`).join(" ; ") : "rien pour l'instant"}.${und.length ? `\nIl a annulé ou effacé : ${und.join(" ; ")}. Ne le renote pas sans lui demander.` : ""}
+Aujourd'hui (${t}) :
+${dayLine(t, true)}
+Hier (${y}) :
+${dayLine(y, true)}
+Jours d'avant :
+${week}
+Prochaine séance prévue : ${nx.done ? "faite aujourd'hui" : `[${nx.pd?.id}] ${nx.pd?.name}`}. Phase : ${phaseNear(t).name}.${prev.length ? `
+Nouvelle session de conversation : voici vos derniers échanges, pour enchaîner logiquement :
+${prev.map(m => `${m.r === "me" ? "Lui" : "Toi"} (${new Date(m.t).toLocaleString("fr-FR", { weekday: "short", hour: "2-digit", minute: "2-digit" })}) : ${String(m.text).replace(/\s+/g, " ").slice(0, 500)}`).join("\n")}` : ""}
+</etat>`;
+}
+
+/* ---------- Les outils : ce que le coach peut écrire dans l'app ---------- */
+function coachTools() {
+  const D = { type: "string", description: "Jour de l'app, AAAA-MM-JJ" }, T = { type: "string", description: "Heure HH:MM" }, N = d => ({ type: "number", description: d });
+  const tools = [
+    { name: "log_meals", description: "Note des aliments ou boissons consommés, un élément par aliment. Plusieurs repas ou plusieurs jours : un seul appel avec tous les éléments.",
+      input_schema: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { day: D, time: T, name: { type: "string", description: "Aliment et quantité, ex. « Avoine · 60 g »" }, kcal: N("kcal"), protein: N("protéines, g"), carbs: N("glucides, g"), fat: N("lipides, g"), ecart: { type: "boolean" }, plan_meal_id: { type: "string", description: "Identifiant du repas du plan auquel il correspond (m1…), sinon absent" } }, required: ["day", "time", "name", "kcal", "protein", "carbs", "fat"] } } }, required: ["items"] } },
+    { name: "update_meal", description: "Corrige un aliment déjà noté (id donné dans <etat> ou get_day). Ne donne que les champs à changer.",
+      input_schema: { type: "object", properties: { day: D, id: { type: "string" }, name: { type: "string" }, time: T, kcal: N("kcal"), protein: N("g"), carbs: N("g"), fat: N("g"), ecart: { type: "boolean" } }, required: ["day", "id"] } },
+    { name: "delete_entry", description: "Supprime un aliment ou une activité déjà noté, par son id.",
+      input_schema: { type: "object", properties: { day: D, id: { type: "string" } }, required: ["day", "id"] } },
+    { name: "log_workout", description: "Note une séance de musculation faite, avec seulement les séries faites. Si une séance existe déjà ce jour-là, les exercices donnés remplacent ceux du même nom et les autres restent ; replace=true remplace toute la séance.",
+      input_schema: { type: "object", properties: { day: D, session_id: { type: "string", description: "Identifiant de la séance du programme (entre crochets dans le plan)" }, start: T, end: T,
+        exercises: { type: "array", items: { type: "object", properties: { name: { type: "string" }, sets: { type: "array", items: { type: "object", properties: { reps: { type: "integer", description: "répétitions, ou secondes pour un exercice en secondes" }, kg: N("charge en kg, 0 au poids du corps") }, required: ["reps", "kg"] } } }, required: ["name", "sets"] } },
+        finishers: { type: "array", items: { type: "string" }, description: "Fins de séance faites (identifiants)" }, replace: { type: "boolean" } }, required: ["day", "session_id", "exercises"] } },
+    { name: "log_activity", description: "Note une activité hors musculation : marche, pas de la journée, course, vélo, natation, sport.",
+      input_schema: { type: "object", properties: { day: D, time: T, kind: { type: "string", enum: Object.keys(KINDS) }, label: { type: "string", description: "Court, ex. « Marche jusqu'au bureau »" }, minutes: N("durée"), steps: N("nombre de pas"), km: N("distance"), kcal: N("dépense estimée, si connue") }, required: ["day", "kind"] } },
+    { name: "set_habits", description: "Coche ou décoche des habitudes d'un jour (identifiants du plan ; poids et tour de taille passent par log_body).",
+      input_schema: { type: "object", properties: { day: D, habits: { type: "object", description: "identifiant → true ou false", additionalProperties: { type: "boolean" } } }, required: ["day", "habits"] } },
+    { name: "log_body", description: "Note le poids (kg) et/ou le tour de taille (cm) d'un jour.",
+      input_schema: { type: "object", properties: { day: D, weight_kg: N("kg"), waist_cm: N("cm") }, required: ["day"] } },
+    { name: "get_day", description: "Lit tout ce qui est noté un jour donné : repas avec id, séance détaillée, activités, habitudes, pesée.",
+      input_schema: { type: "object", properties: { day: D }, required: ["day"] } },
+    { name: "get_exercise", description: "Historique d'un exercice : ses 8 dernières séances (reps × kg).",
+      input_schema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
+    { name: "remember", description: "Retient un fait durable sur lui, relu à chaque message, même les jours suivants.",
+      input_schema: { type: "object", properties: { fact: { type: "string", description: "Une phrase courte" } }, required: ["fact"] } },
+    { name: "forget", description: "Oublie un fait retenu, par son id (donné dans <etat>).",
+      input_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  ];
+  return FEAT.eager ? tools.map(t => ({ ...t, eager_input_streaming: true })) : tools;
+}
+const tErr = m => Object.assign(new Error(m), { tool: true });
+function vDay(v) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v || "")) throw tErr(`day invalide : « ${v} ». Format AAAA-MM-JJ.`);
+  if (v > today()) throw tErr(`${v} est dans le futur : aujourd'hui, pour l'app, c'est le ${today()}.`);
+  if (v < addDays(today(), -120)) throw tErr("Plus de 120 jours en arrière : refusé.");
+  return v;
+}
+function vHM(v, fb) { if (v == null || v === "") return fb; const m = String(v).trim().match(/^(\d{1,2})\s*[:h]\s*(\d{2})?$/); if (!m || +m[1] > 23) throw tErr(`heure invalide : « ${v} ». Format HH:MM.`); return pad(+m[1]) + ":" + (m[2] || "00"); }
+const given = v => v != null && v !== "";
+function vNum(v, lo, hi, name) { if (!given(v)) return 0; const n = Number(v); if (!Number.isFinite(n) || n < lo || n > hi) throw tErr(`${name} invalide : ${v}`); return round2(n); }
+function canonEx(name, pd) {
+  const n = norm(name), all = [...(pd ? pd.exercises : []), ...progDays().flatMap(d => d.exercises)];
+  for (const e of all) { if (norm(e.name) === n) return e.name; if (e.alt && norm(e.alt) === n) return e.alt; }
+  for (const e of all) if (norm(e.name).includes(n) || n.includes(norm(e.name))) return e.name;
+  return name;
+}
+const COACH_RUN = {
+  log_meals(x, R) {
+    if (!Array.isArray(x.items) || !x.items.length) throw tErr("items vide.");
+    if (x.items.length > 40) throw tErr("40 éléments maximum par appel.");
+    const rows = x.items.map(i => {
+      const k = vDay(i.day), name = String(i.name || "").trim().slice(0, 80); if (!name) throw tErr("name vide.");
+      const pm = i.plan_meal_id ? dayPlan(k).meals.find(m => m.id === i.plan_meal_id) : null;
+      if (i.plan_meal_id && !pm) throw tErr(`plan_meal_id inconnu : ${i.plan_meal_id}`);
+      return { k, m: { id: uid(), name, kcal: Math.round(vNum(i.kcal, 0, 5000, "kcal")), prot: vNum(i.protein, 0, 400, "protein"), carbs: vNum(i.carbs, 0, 800, "carbs"), fat: vNum(i.fat, 0, 400, "fat"), ecart: !!i.ecart, time: vHM(i.time, pm?.time || nowHM()), food: norm(name), src: "coach", ...(pm ? { planId: pm.id } : {}) } };
+    });
+    for (const { k, m } of rows) { day(k).meals.push(m); R.ops.push({ t: "meal", k, id: m.id }); R.acts.push({ k, tab: "food", txt: `${m.time} · ${m.name} · ${int(m.kcal)} kcal` }); }
+    return "Noté : " + rows.map(({ k, m }) => `[${m.id}] ${k} ${m.time} ${m.name}`).join(" ; ");
+  },
+  update_meal(x, R) {
+    const k = vDay(x.day), m = peek(k).meals.find(y => y.id === x.id); if (!m) throw tErr(`Aucun aliment ${x.id} le ${k}. Regarde get_day.`);
+    const n = { ...m };
+    if (given(x.name)) { n.name = String(x.name).trim().slice(0, 80); n.food = norm(n.name); }
+    if (given(x.time)) n.time = vHM(x.time, m.time);
+    if (given(x.kcal)) n.kcal = Math.round(vNum(x.kcal, 0, 5000, "kcal"));
+    for (const [f, g, hi] of [["protein", "prot", 400], ["carbs", "carbs", 800], ["fat", "fat", 400]]) if (given(x[f])) n[g] = vNum(x[f], 0, hi, f);
+    if (x.ecart != null) n.ecart = !!x.ecart;
+    R.ops.push({ t: "mealSet", k, id: m.id, prev: { ...m } }); Object.assign(m, n);
+    R.acts.push({ k, tab: "food", txt: `Corrigé : ${m.time} · ${m.name} · ${int(m.kcal)} kcal` });
+    return "Corrigé.";
+  },
+  delete_entry(x, R) {
+    const k = vDay(x.day), d = day(k); let i = d.meals.findIndex(y => y.id === x.id);
+    if (i >= 0) { const [m] = d.meals.splice(i, 1); R.ops.push({ t: "mealDel", k, item: m, i }); R.acts.push({ k, tab: "food", txt: `Supprimé : ${m.name}` }); return "Supprimé."; }
+    i = (d.acts || []).findIndex(y => y.id === x.id);
+    if (i >= 0) { const [a] = d.acts.splice(i, 1); R.ops.push({ t: "actDel", k, item: a, i }); R.acts.push({ k, tab: "today", txt: `Supprimé : ${actTxt(a)}` }); return "Supprimé."; }
+    throw tErr(`Aucune entrée ${x.id} le ${k}.`);
+  },
+  log_workout(x, R) {
+    const k = vDay(x.day);
+    if (S.active?.k === k) throw tErr("Une séance de ce jour est ouverte dans l'app : demande-lui de l'enregistrer ou de l'annuler d'abord.");
+    const pd = progDays().find(p => p.id === x.session_id) || null;
+    if (!Array.isArray(x.exercises) || !x.exercises.length) throw tErr("exercises vide.");
+    const exs = x.exercises.map(e => {
+      const name = canonEx(String(e.name || "").trim().slice(0, 80), pd); if (!name) throw tErr("Nom d'exercice vide.");
+      const sets = (Array.isArray(e.sets) ? e.sets : []).map(s => ({ reps: Math.round(vNum(s.reps, 0, 600, "reps")), kg: vNum(s.kg, 0, 1000, "kg") })).filter(s => s.reps > 0);
+      if (!sets.length) throw tErr(`${name} : aucune série faite.`); if (sets.length > 20) throw tErr(`${name} : 20 séries maximum.`);
+      return { name, sets };
+    });
+    const start = given(x.start) ? vHM(x.start) : null, end = given(x.end) ? vHM(x.end) : null;
+    const d = day(k), prevW = d.workout ? JSON.parse(JSON.stringify(d.workout)) : null, names = new Set(exs.map(e => e.name));
+    const wid = d.sets.find(s => s.wid)?.wid || uid(), now = Date.now(), added = [];
+    const removed = x.replace ? d.sets.slice() : d.sets.filter(s => names.has(s.ex));
+    d.sets = x.replace ? [] : d.sets.filter(s => !names.has(s.ex));
+    exs.forEach(e => e.sets.forEach((s, i) => { const id = uid(); added.push(id); d.sets.push({ id, ex: e.name, reps: s.reps, kg: s.kg, t: now, wid, i, src: "coach" }); }));
+    const st = start ? tsOf(k, start) : prevW?.start ?? null, en0 = end ? tsOf(k, end) : prevW?.end ?? null, en = st && en0 && en0 > st ? en0 : null;
+    const fin = { ...(prevW?.fin || {}) }, newFin = (Array.isArray(x.finishers) ? x.finishers : []).filter(f => PLAN.program.finishers?.[f]); newFin.forEach(f => fin[f] = true);
+    const pdx = pd || progDays().find(p => p.id === prevW?.dayId) || sessionFor(k).pd;
+    d.workout = { dayId: pdx?.id, name: pdx?.name || "Séance", start: en ? st : null, end: en, volume: sum(d.sets, s => s.reps * s.kg), sets: d.sets.length, fin, warm: !!prevW?.warm, form: prevW?.form || "ok", ...(en ? {} : { late: true }), src: "coach" };
+    d.done = true;
+    // Progression : même moteur que la saisie à la main, et jamais par-dessus une séance plus récente.
+    const next = {};
+    for (const e of exs) {
+      if (Object.keys(S.days).some(z => z > k && S.days[z].sets.some(s => s.ex === e.name))) continue;
+      const pe = progDays().flatMap(p => p.exercises).find(q => q.name === e.name || q.alt === e.name); if (!pe) continue;
+      const plan = exSets(pe, k), r = recommend({ t: exT(pe), sets: e.sets.map((s, i) => { const p = plan[i] || plan[plan.length - 1]; return { min: p.min, max: p.max, kg: s.kg, reps: s.reps, done: true }; }) });
+      if (r) { next[e.name] = S.next[e.name] ?? null; S.next[e.name] = { sets: r.sets, tip: r.tip }; }
+    }
+    R.ops.push({ t: "workout", k, prevW, removed, added, next });
+    R.acts.push({ k, tab: "gym", txt: `Séance ${d.workout.name} : ${exs.map(e => `${e.name} ${e.sets.map(s => `${s.reps}×${fmt(s.kg)}`).join(", ")}`).join(" · ")}${newFin.length ? " · fin : " + newFin.map(f => PLAN.program.finishers[f].label).join(", ") : ""}` });
+    return `Séance notée le ${k} : ${d.sets.length} séries au total.${exs.some(e => !progDays().some(p => p.exercises.some(q => q.name === e.name || q.alt === e.name))) ? " Attention : un exercice ne figure pas au programme, nom gardé tel quel." : ""}`;
+  },
+  log_activity(x, R) {
+    const k = vDay(x.day), kind = KINDS[x.kind] ? x.kind : "autre";
+    const a = { id: uid(), kind, label: String(x.label || "").trim().slice(0, 60), time: vHM(x.time, ""), min: Math.round(vNum(x.minutes, 0, 1440, "minutes")), steps: Math.round(vNum(x.steps, 0, 150000, "steps")), km: vNum(x.km, 0, 400, "km"), kcal: Math.round(vNum(x.kcal, 0, 6000, "kcal")), src: "coach" };
+    if (!a.min && !a.steps && !a.km) throw tErr("Donne au moins minutes, steps ou km.");
+    (day(k).acts ||= []).push(a); R.ops.push({ t: "act", k, id: a.id }); R.acts.push({ k, tab: "today", txt: actTxt(a) });
+    return `Noté : [${a.id}] ${k} ${actTxt(a)}`;
+  },
+  set_habits(x, R) {
+    const k = vDay(x.day), h = x.habits && typeof x.habits === "object" ? x.habits : {}, ids = Object.keys(h); if (!ids.length) throw tErr("habits vide.");
+    const known = PLAN.habits.filter(z => !z.auto);
+    for (const id of ids) if (!known.some(z => z.id === id)) throw tErr(`Habitude inconnue : ${id}. Connues : ${known.map(z => z.id).join(", ")}.`);
+    const c = day(k).checks, prev = {}; for (const id of ids) { prev[id] = c[id] ?? null; c[id] = !!h[id]; }
+    R.ops.push({ t: "checks", k, prev }); R.acts.push({ k, tab: "today", txt: ids.map(id => `${h[id] ? "✓" : "✗"} ${PLAN.habits.find(z => z.id === id).label}`).join(" · ") });
+    return "Noté.";
+  },
+  log_body(x, R) {
+    const k = vDay(x.day), w = given(x.weight_kg) ? vNum(x.weight_kg, 25, 300, "weight_kg") : null, c = given(x.waist_cm) ? vNum(x.waist_cm, 40, 200, "waist_cm") : null;
+    if (w == null && c == null) throw tErr("Rien à noter : donne weight_kg ou waist_cm.");
+    if (w != null) { R.ops.push({ t: "weight", k, prev: S.weights.find(z => z.d === k)?.kg ?? null }); S.weights = S.weights.filter(z => z.d !== k); S.weights.push({ d: k, kg: w }); R.acts.push({ k, tab: "track", txt: `Pesée : ${fmt(w)} kg` }); }
+    if (c != null) { R.ops.push({ t: "waist", k, prev: S.waist.find(z => z.d === k)?.cm ?? null }); S.waist = S.waist.filter(z => z.d !== k); S.waist.push({ d: k, cm: c }); R.acts.push({ k, tab: "track", txt: `Tour de taille : ${fmt(c)} cm` }); }
+    return "Noté.";
+  },
+  get_day: x => { const k = vDay(x.day); return `${longDate(k)} (${k})\n${dayLine(k, true)}`; },
+  get_exercise: x => { const n = canonEx(String(x.name || ""), null), h = history(n).slice(-8); return h.length ? `${n} : ${h.map(z => `${z.k} ${z.sets.map(s => `${s.reps}×${fmt(s.kg)}`).join(", ")}`).join(" | ")}${S.next[n] ? `\nConsigne pour la prochaine : ${S.next[n].tip}` : ""}` : `Aucune séance notée pour ${n}.`; },
+  remember(x, R) {
+    const text = String(x.fact || "").trim().slice(0, 240); if (!text) throw tErr("fact vide.");
+    if (MEM.some(m => norm(m.text) === norm(text))) return "Déjà retenu.";
+    if (MEM.length >= 80) throw tErr("Mémoire pleine (80 faits) : oublie d'abord un fait périmé avec forget.");
+    const m = { id: "f" + uid().slice(0, 5), t: Date.now(), text }; MEM.push(m);
+    R.ops.push({ t: "mem", id: m.id }); R.acts.push({ k: today(), tab: "coach", txt: `Retenu : ${text}`, mem: true });
+    return `Retenu [${m.id}].`;
+  },
+  forget(x, R) {
+    const i = MEM.findIndex(m => m.id === x.id); if (i < 0) throw tErr(`Aucun fait ${x.id}.`);
+    const [m] = MEM.splice(i, 1); R.ops.push({ t: "memDel", item: m, i }); R.acts.push({ k: today(), tab: "coach", txt: `Oublié : ${m.text}`, mem: true });
+    return "Oublié.";
+  },
+};
+function undoOps(ops) {
+  for (const o of ops.slice().reverse()) {
+    const d = o.k ? day(o.k) : null;
+    if (o.t === "meal") d.meals = d.meals.filter(m => m.id !== o.id);
+    else if (o.t === "mealSet") { const m = d.meals.find(y => y.id === o.id); if (m) { for (const f in m) delete m[f]; Object.assign(m, o.prev); } }
+    else if (o.t === "mealDel") d.meals.splice(Math.min(o.i, d.meals.length), 0, o.item);
+    else if (o.t === "act") d.acts = (d.acts || []).filter(a => a.id !== o.id);
+    else if (o.t === "actDel") (d.acts ||= []).splice(Math.min(o.i, d.acts.length), 0, o.item);
+    else if (o.t === "workout") { // retire seulement les séries de ce message : une correction faite après reste en place
+      const add = new Set(o.added || []); d.sets = d.sets.filter(s => !add.has(s.id)).concat(o.removed || []);
+      if (!d.sets.length) { d.workout = o.prevW; d.done = !!o.prevW; }
+      else d.workout = { ...(o.prevW || d.workout), volume: sum(d.sets, s => s.reps * s.kg), sets: d.sets.length };
+      for (const n in o.next || {}) { if (o.next[n] == null) delete S.next[n]; else S.next[n] = o.next[n]; }
+    }
+    else if (o.t === "checks") for (const id in o.prev) { if (o.prev[id] == null) delete d.checks[id]; else d.checks[id] = o.prev[id]; }
+    else if (o.t === "weight") { S.weights = S.weights.filter(w => w.d !== o.k); if (o.prev != null) S.weights.push({ d: o.k, kg: o.prev }); }
+    else if (o.t === "waist") { S.waist = S.waist.filter(w => w.d !== o.k); if (o.prev != null) S.waist.push({ d: o.k, cm: o.prev }); }
+    else if (o.t === "mem") MEM = MEM.filter(m => m.id !== o.id);
+    else if (o.t === "memDel") MEM.splice(Math.min(o.i, MEM.length), 0, o.item);
+  }
+}
+function runTool(u, R) {
+  try {
+    const f = COACH_RUN[u.name]; if (!f) throw tErr(`Outil inconnu : ${u.name}`);
+    if (!u.input || typeof u.input !== "object" || Array.isArray(u.input)) throw tErr("Entrée illisible : renvoie l'appel complet.");
+    return { type: "tool_result", tool_use_id: u.id, content: String(f(u.input, R) ?? "OK").slice(0, 8000) };
+  } catch (e) { return { type: "tool_result", tool_use_id: u.id, is_error: true, content: e.tool ? e.message : "Erreur dans l'app : " + String(e?.message || e).slice(0, 200) }; }
+}
+
+/* ---------- Un tour de conversation : question → outils → réponse ---------- */
+// Après un repli de modèle, on ne renvoie pas la réflexion ni les appels d'outils d'avant le repli (règle de l'API).
+const echoContent = c => { const last = c.map(b => b.type).lastIndexOf("fallback"); return last < 0 ? c : c.filter((b, i) => i >= last || b.type === "text"); };
+const textOf = c => { const last = c.map(b => b.type).lastIndexOf("fallback"); return c.slice(last + 1).filter(b => b.type === "text").map(b => b.text).join("").trim(); };
+async function coachCall(c, sys, tools, msgs, co) {
+  const req = {
+    model: AI_MODEL, max_tokens: 16000,
+    thinking: { type: "adaptive", ...(FEAT.bind ? { block_binding: { prefix_mismatch_behavior: "drop_block" } } : {}) },
+    output_config: { effort: "medium" },
+    betas: ["server-side-fallback-2026-07-01", ...(FEAT.bind ? ["thinking-binding-controls-2026-08-01"] : [])], fallbacks: "default",
+    system: [{ type: "text", text: sys, cache_control: { type: "ephemeral" } }],
+    tools, messages: msgs, ...(FEAT.cache ? { cache_control: { type: "ephemeral" } } : {}),
+  };
+  try {
+    const st = c.beta.messages.stream(req); let text = "";
+    for await (const ev of st) {
+      if (ev.type === "content_block_start" && ev.content_block.type === "fallback") { text = ""; chatLive = ""; }
+      else if (ev.type === "content_block_start" && ev.content_block.type === "tool_use") { chatStep = "Je note dans l'app…"; chatPaint(co.id); }
+      else if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") { text += ev.delta.text; chatLive = text; chatPaint(co.id); }
+    }
+    const msg = await st.finalMessage(); aiCost(msg.usage); return msg;
+  } catch (e) {
+    const er = apiErr(e), m = String(er.message || "");
+    if (er.code === "bad_request") { // une option que l'API refuse : on la coupe pour de bon et on relance le tour
+      const f = /block_binding|thinking-binding/i.test(m) ? "bind" : /eager_input_streaming/i.test(m) ? "eager" : /cache_control/i.test(m) ? "cache" : null;
+      if (f && FEAT[f]) { FEAT[f] = false; jset(FEATK, FEAT); throw Object.assign(new Error(m), { code: "feat" }); }
+    }
+    throw er;
+  }
+}
+async function coachTurn(me, co, R) {
+  const c = await apiClient(), sys = coachSystem(), tools = coachTools(), h = hashStr(sys + JSON.stringify(tools)), t = today(), seg = CH.seg;
+  // Nouvelle session : autre jour, plan ou outils changés, conversation trop longue, ou longue ET cache froid
+  // (le cache d'Anthropic expire après 5 min : relire 20 000 jetons sans cache coûte cher, une reprise courte non).
+  const cold = Date.now() - (seg?.at || 0) > 5 * 60000;
+  const fresh = !seg || seg.h !== h || seg.day !== t || (seg.tok || 0) > 40000 || seg.msgs.length > 120 || (cold && (seg.tok || 0) > 12000);
+  const msgs = fresh ? [] : seg.msgs.slice();
+  const said = `${me.re ? `[Il répond à ton message : « ${String(me.re.text).replace(/\s+/g, " ").slice(0, 300)} »]\n` : ""}${me.text}${me.data ? `\n\n${me.data}` : ""}`;
+  const blocks = [{ type: "text", text: coachState(fresh, me) }, { type: "text", text: said }];
+  if (msgs.length && msgs[msgs.length - 1].role === "user") msgs[msgs.length - 1] = { role: "user", content: [...msgs[msgs.length - 1].content, ...blocks] };
+  else msgs.push({ role: "user", content: blocks });
+  let final = "", model = AI_MODEL, tok = seg && !fresh ? seg.tok : 0;
+  const commit = () => { CH.seg = { h, day: t, msgs: msgs.slice(), tok, at: Date.now() }; CH.undone = []; R.steps = (R.steps || 0) + 1; save(); memSave(); chatSave(); };
+  for (let i = 0; i < 10; i++) {
+    const msg = await coachCall(c, sys, tools, msgs, co);
+    if (msg.stop_reason === "refusal") throw Object.assign(new Error("refusal"), { code: "refusal" });
+    const u = msg.usage || {}; tok = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0); model = msg.model || model;
+    const content = echoContent(msg.content); msgs.push({ role: "assistant", content });
+    const txt = textOf(content); if (txt) final = txt;
+    const uses = content.filter(b => b.type === "tool_use");
+    if (!uses.length) { commit(); break; }
+    chatStep = "Je note dans l'app…"; chatLive = ""; chatPaint(co.id);
+    const results = msg.stop_reason === "tool_use" ? uses.map(b => runTool(b, R)) : uses.map(b => ({ type: "tool_result", tool_use_id: b.id, is_error: true, content: "Non exécuté : réponse coupée avant la fin de l'appel." }));
+    msgs.push({ role: "user", content: results });
+    undoSnap = null; co.acts = R.acts.slice(); co.ops = R.ops.slice(); commit(); render();
+    if (msg.stop_reason !== "tool_use") break;
+  }
+  return { text: final, model };
+}
+async function coachSend(text, retryId, data) {
+  text = String(text || "").trim(); if (!text || chatBusy) return;
+  if (!Host.sample?.api) { toast("Branche ta clé API dans Réglages pour parler au coach."); return; }
+  let me;
+  if (retryId) { me = CH.view.find(x => x.id === retryId); if (!me) return; me.err = null; }
+  else { me = { id: uid(), r: "me", text: text.slice(0, 6000), t: Date.now(), k: today(), ...(chatReply ? { re: { id: chatReply.id, text: chatReply.text.slice(0, 300) } } : {}), ...(data ? { data } : {}) }; CH.view.push(me); chatReply = null; }
+  const co = { id: uid(), r: "co", text: "", t: Date.now(), pending: true };
+  CH.view.push(co); chatBusy = true; chatLive = ""; chatStep = ""; chatStick = true; chatSave();
+  if (tab !== "coach") go("coach"); else { render(); chatScroll(true); }
+  const R = { acts: [], ops: [] }, segBefore = CH.seg, undBefore = CH.undone;
+  let res = null, err = null;
+  for (let a = 0; a < 3 && !res; a++) { try { res = await coachTurn(me, co, R); } catch (e) { err = e; if (e?.code !== "feat" || R.steps) break; } }
+  chatBusy = false; co.pending = false; co.t = Date.now(); co.acts = R.acts; co.ops = R.ops;
+  if (res) { co.text = res.text || (R.acts.length ? "C'est noté." : "…"); if (res.model && res.model !== AI_MODEL) co.by = res.model; }
+  else if (R.acts.length) { co.text = ""; co.err = `${aiWhy(err)} Ce qui est listé est bien noté.`; }
+  else { CH.view = CH.view.filter(x => x !== co); me.err = aiWhy(err); CH.seg = segBefore; CH.undone = undBefore; } // rien n'est noté : on efface ce tour de la transcription, « Renvoyer » le rejoue proprement
+  chatSave(); render(); chatScroll(true);
+}
+
+/* ---------- Écran Coach ---------- */
+const chatFmt = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+function chatBubble(m) {
+  if (m.r === "me") return `<div class="msg me">${m.re ? `<div class="quote">${esc(String(m.re.text).slice(0, 140))}</div>` : ""}<div class="bub">${chatFmt(m.text)}</div>${m.data ? `<div class="xs mut" style="text-align:right;margin-top:4px">+ données du bilan</div>` : ""}
+    ${m.err ? `<div class="merr">${I.warn}<span class="grow">${esc(m.err)}</span><button class="pill" data-act="chatRetry" data-id="${m.id}">Renvoyer</button></div>` : ""}</div>`;
+  const live = m.pending;
+  return `<div class="msg co"><div class="bub" id="cb-${m.id}">${live ? chatLiveHTML() : m.text ? chatFmt(m.text) : ""}${m.err ? `<div class="merr" style="margin-top:${m.text ? 8 : 0}px">${I.warn}<span>${esc(m.err)}</span></div>` : ""}</div>
+    ${m.acts?.length ? `<div class="rcpt ${m.undone ? "undone" : ""}"><div class="row" style="gap:8px;margin-bottom:6px"><span class="grow lbl" style="color:${m.undone ? "var(--mut)" : "var(--ok)"}">${m.undone ? "Annulé" : `${I.check} Noté dans l'app`}</span>${m.undone || live ? "" : `<button class="pill sm" data-act="chatUndo" data-id="${m.id}">Annuler</button>`}</div>
+      ${m.acts.map(a => `<button class="ri" data-act="chatSee" data-k="${a.k}" data-t="${a.tab}"><span class="xs mut">${a.k === today() ? "Auj." : shortDate(a.k)}</span><span class="grow">${esc(a.txt)}</span></button>`).join("")}</div>` : ""}
+    ${live ? "" : `<div class="mfoot"><span class="xs mut2">${new Date(m.t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}${m.by ? ` · relayé par ${esc(m.by)}` : ""}</span><button class="xs b mut" data-act="chatReply" data-id="${m.id}">Répondre</button></div>`}</div>`;
+}
+const chatLiveHTML = () => chatLive ? chatFmt(chatLive) : `<span class="typing"><i></i><i></i><i></i></span> <span class="sm mut">${esc(chatStep || "Le coach réfléchit…")}</span>`;
+function chatPaint(id) { const el = document.getElementById("cb-" + id); if (el) { el.innerHTML = chatLiveHTML(); chatScroll(); } }
+function chatScroll(force) { if (tab !== "coach") return; if (force || chatStick) requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight)); }
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, recOn = false, srOff = (() => { try { return localStorage.getItem("coach.sroff") === "1"; } catch (e) { return false; } })();
+function viewCoach() {
+  if (!Host.sample?.api) return header("Coach", "Ton coach") + (Host.kind === "claude" ? `<button class="cta soft" data-act="askCoachOld">${I.spark} Demander au coach</button>` : aiCard() + `<div style="height:12px"></div>` + note("info", "Avec ta clé, le coach garde toute la conversation, se souvient de toi et remplit l'app quand tu lui racontes ta journée."));
+  const c = aiCost(), V = CH.view; let lastDay = "";
+  const thread = V.map(m => { const dk = keyOf(new Date(m.t - DAY_START * 36e5)), sep = dk !== lastDay ? `<div class="dsep">${dk === today() ? "Aujourd'hui" : longDate(dk)}</div>` : ""; lastDay = dk; return sep + chatBubble(m); }).join("");
+  const intro = `<div class="card"><div class="lbl">${AI_NAME} · effort moyen</div><p style="margin:8px 0 0;line-height:1.45">Raconte-lui ta journée comme tu parles, au clavier ou au micro : « ce matin 60 g d'avoine à 9 h, marché 40 min, séance dos, rowing 3 × 10 à 60 kg… ». <b>Il note tout dans l'app</b>, te pose les questions qui manquent, et suit la conversation d'un message à l'autre.</p></div>
+    <div class="quick" style="flex-wrap:wrap;margin:0 0 12px;padding:0">${["Qu'est-ce qu'il me reste à manger aujourd'hui ?", "Bilan de ma semaine", "Je suis fatigué, j'adapte quoi ?"].map(q => `<button class="pill" data-act="chatQuick" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
+  return header(`Ce mois : ${c.usd.toLocaleString("fr-FR", { style: "currency", currency: "USD", maximumFractionDigits: 2 })} · ${plural(c.n, "appel")}`, "Coach", `<button class="chip" data-act="coachMem">${small(I.book, 14)} Ce qu'il retient · ${MEM.length}</button>`)
+    + `<div class="chat">${V.length ? thread : intro}</div>`;
+}
+// La zone de saisie vit hors de l'écran redessiné : le clavier reste ouvert et le texte en cours n'est jamais perdu.
+function composerSync() {
+  const box = document.getElementById("composer"); if (!box) return;
+  const on = tab === "coach" && !!Host.sample?.api && !locked;
+  box.classList.toggle("show", on); document.body.classList.toggle("chatmode", on);
+  if (!on) return;
+  if (!document.getElementById("chatIn")) box.innerHTML = `<div id="qbar"></div><div class="say"><textarea id="chatIn" rows="1" enterkeyhint="send" aria-label="Message au coach"></textarea><span id="micSlot" style="display:contents"></span><button class="send" id="chatGo" data-act="chatSend" aria-label="Envoyer"></button></div>`;
+  document.getElementById("qbar").innerHTML = chatReply ? `<div class="qbar"><span class="grow">Réponse à : ${esc(chatReply.text.replace(/\s+/g, " ").slice(0, 90))}${chatReply.text.length > 90 ? "…" : ""}</span><button class="round sm" data-act="chatReplyOff" aria-label="Ne plus répondre à ce message">×</button></div>` : "";
+  document.getElementById("micSlot").innerHTML = SR && !srOff ? `<button class="send mic ${recOn ? "on" : ""}" data-act="chatMic" aria-label="${recOn ? "Arrêter la dictée" : "Dicter"}">${I.mic}</button>` : "";
+  const btn = document.getElementById("chatGo"); btn.innerHTML = chatBusy ? '<span class="spin"></span>' : I.send; btn.classList.toggle("wait", chatBusy);
+  document.getElementById("chatIn").placeholder = recOn ? "Je t'écoute…" : sel && cur() !== today() ? `Raconte le ${shortDate(cur())}…` : "Raconte ta journée…";
+}
+function memSheet() {
+  sheet(`<h3>Ce que ton coach retient</h3><p class="sm mut" style="margin:-6px 2px 12px">En plus de tout ce qui est noté dans l'app. Il relit ces faits à chaque message. Dis-lui « retiens que… » ou « oublie que… ».</p>
+  <div class="list">${MEM.length ? MEM.map(m => `<div class="item"><span class="grow sm">${esc(m.text)}</span><button class="round" style="height:34px;min-width:34px" data-act="memDel" data-id="${m.id}" aria-label="Oublier">×</button></div>`).join("") : `<div class="empty">Rien pour l'instant.</div>`}</div>
+  <button class="cta soft sm" data-act="chatClear">Effacer la conversation</button><p class="xs mut" style="margin:8px 2px 0">Efface les messages. Tes données et ce qu'il retient restent.</p>`);
+}
+function micToggle() {
+  if (recOn) { try { rec?.stop(); } catch (e) {} return; }
+  const off = msg => { srOff = true; recOn = false; try { localStorage.setItem("coach.sroff", "1"); } catch (e) {} composerSync(); toast(msg); };
+  try {
+    rec = new SR(); rec.lang = "fr-FR"; rec.continuous = true; rec.interimResults = true;
+    const box = document.getElementById("chatIn"), base = box && box.value.trim() ? box.value.trim() + " " : ""; let fin = "";
+    rec.onresult = e => { let mid = ""; for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) fin += r[0].transcript; else mid += r[0].transcript; }
+      const b = document.getElementById("chatIn"); if (b) { b.value = base + fin + mid; b.style.height = "auto"; b.style.height = Math.min(160, b.scrollHeight) + "px"; } };
+    rec.onerror = e => { if (/not-allowed|service-not-allowed|audio-capture|network/.test(e.error)) off("Dictée indisponible ici : touche le micro du clavier iPhone."); };
+    rec.onend = () => { recOn = false; composerSync(); const b = document.getElementById("chatIn"); if (b && (base + fin).trim()) b.value = (base + fin).trim(); };
+    rec.start(); recOn = true; composerSync();
+  } catch (e) { off("Dictée indisponible ici : touche le micro du clavier iPhone."); }
+}
+
 /* ================= Actions ================= */
 const A = {
   go: d => go(d.t),
@@ -1264,12 +1684,35 @@ const A = {
     catch (e) { busy = false; render(); restore("codeIn", code); toast("Code incorrect. Vérifie les 5 mots."); } },
   demo: () => { locked = false; S.ui.demo = true; save(); go("today"); },
   relock: () => { closeSheet(); locked = true; render(); },
-  export: async () => { const blob = new Blob([JSON.stringify(S)], { type: "application/json" }), file = new File([blob], "coach-" + today() + ".json", { type: "application/json" });
+  export: async () => { const blob = new Blob([JSON.stringify({ ...S, _coach: { mem: MEM, view: CH.view.slice(-200) } })], { type: "application/json" }), file = new File([blob], "coach-" + today() + ".json", { type: "application/json" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: "Sauvegarde Coach" }); return; } catch (e) { if (e.name === "AbortError") return; } }
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); },
   import: () => document.getElementById("imp")?.click(),
-  askCoach: () => coachSheet(),
-  bilanAI: () => { const kind = S.ui.bil || "w", off = S.ui.boff || 0; delete AIOUT.askOut; coachSheet(); ask("Analyse ce bilan et donne-moi les 3 ajustements concrets pour la période suivante (entraînement, nutrition, récupération), sans sortir des règles de mon plan.", bilanBrief(kind, off)); },
+  askCoach: () => Host.sample?.api ? go("coach") : coachSheet(),
+  askCoachOld: () => coachSheet(),
+  chatSend: () => {
+    const b = document.getElementById("chatIn"), t = b?.value.trim(); if (!t) { b?.focus(); return; }
+    if (chatBusy) { toast("Attends la fin de sa réponse."); return; }
+    if (recOn) try { rec.stop(); } catch (e) {}
+    b.value = ""; b.style.height = "auto"; coachSend(t);
+  },
+  chatQuick: d => coachSend(d.q),
+  chatRetry: d => { const m = CH.view.find(x => x.id === d.id); if (m && !chatBusy) coachSend(m.text, m.id, m.data); },
+  chatReply: d => { const m = CH.view.find(x => x.id === d.id); if (!m) return; chatReply = { id: m.id, text: m.text || "" }; composerSync(); document.getElementById("chatIn")?.focus(); },
+  chatReplyOff: () => { chatReply = null; composerSync(); },
+  chatUndo: d => {
+    const m = CH.view.find(x => x.id === d.id); if (!m || m.undone || !m.ops?.length) return;
+    undoOps(m.ops); m.undone = true; (CH.undone ||= []).push(m.acts.map(a => `${a.k} ${a.txt}`).join(", ").slice(0, 400));
+    save(); memSave(); chatSave(); render(); toast("Annulé : retiré de l'app");
+  },
+  chatSee: d => { if (d.t === "coach") { memSheet(); return; } sel = d.k === today() ? null : d.k; go(d.t); },
+  chatMic: () => micToggle(),
+  coachMem: () => memSheet(),
+  memDel: d => { const i = MEM.findIndex(m => m.id === d.id); if (i < 0) return; const [m] = MEM.splice(i, 1); memSave(); (CH.undone ||= []).push(`fait effacé de ta mémoire : « ${m.text} »`); chatSave(); memSheet(); render(); },
+  chatClear: () => sheet(`<h3>Effacer la conversation ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Les messages disparaissent. Tout ce qui est noté dans l'app reste, et ce qu'il retient aussi.</p><button class="cta acc sm" data-act="doChatClear">Effacer</button><div style="height:8px"></div><button class="cta soft sm" data-act="closeSheet">Garder</button>`),
+  doChatClear: () => { CH = { v: 1, seg: null, view: [] }; chatReply = null; chatSave(); closeSheet(); render(); toast("Conversation effacée"); },
+  delAct: d => act("Activité supprimée", () => { const x = day(cur()); x.acts = (x.acts || []).filter(a => a.id !== d.id); }),
+  bilanAI: () => { const kind = S.ui.bil || "w", off = S.ui.boff || 0; if (Host.sample?.api) { coachSend("Analyse ce bilan et donne-moi les 3 ajustements concrets pour la suite.", null, `Données du bilan :\n${bilanBrief(kind, off)}`); return; } delete AIOUT.askOut; coachSheet(); ask("Analyse ce bilan et donne-moi les 3 ajustements concrets pour la période suivante (entraînement, nutrition, récupération), sans sortir des règles de mon plan.", bilanBrief(kind, off)); },
   photoAI: async d => { if (!Host.sample?.api) return; const id = `pa-${d.a}-${d.b}`, A = S.photos.find(p => p.id === d.a), B = S.photos.find(p => p.id === d.b); if (!A || !B) return;
     AIOUT[id] = { wait: "Préparation des photos…", live: true }; aiPaint(id);
     let im; try { im = await Promise.all([A, B].map(async p => b64of(await shrink(await PDB.get(p.id), 1024)))); } catch (e) { AIOUT[id] = { err: "Photo illisible sur ce téléphone." }; aiPaint(id); return; }
@@ -1300,18 +1743,20 @@ const A = {
 function restore(id, v) { const e = document.getElementById(id); if (e) e.value = v; }
 
 /* ================= Rendu, navigation ================= */
-function go(t) { tab = t; render(); window.scrollTo(0, 0); }
+function go(t) { tab = t; chatStick = true; render(); if (t === "coach") chatScroll(true); else window.scrollTo(0, 0); }
 function render() {
   memo = null;
   const app = document.getElementById("app");
   const keep = ["mealText", "codeIn", "keyIn"].map(id => [id, document.getElementById(id)?.value]);
-  if (locked) { app.innerHTML = viewLock(); document.getElementById("tabs").innerHTML = ""; document.getElementById("restbox").innerHTML = ""; lastTab = "lock"; return; }
-  app.innerHTML = { today: viewToday, gym: viewGym, food: viewFood, track: viewTrack }[tab]();
+  if (locked) { app.innerHTML = viewLock(); composerSync(); document.getElementById("tabs").innerHTML = ""; document.getElementById("restbox").innerHTML = ""; lastTab = "lock"; return; }
+  app.innerHTML = { today: viewToday, gym: viewGym, food: viewFood, coach: viewCoach, track: viewTrack }[tab]();
   for (const [id, v] of keep) if (v && !busy) restore(id, v);
   if (tab !== lastTab) { app.classList.remove("anim"); void app.offsetWidth; app.classList.add("anim"); clearTimeout(render.t); render.t = setTimeout(() => app.classList.remove("anim"), 1100); lastTab = tab; }
   document.getElementById("tabs").innerHTML = TABS.map(([k, l, icn]) => `<button class="${k === tab ? "on" : ""}" data-act="go" data-t="${k}" aria-label="${l}">${icn}${l}${k === "gym" && S.active ? '<i class="dot"></i>' : ""}</button>`).join("");
   const rb = restHTML(); document.getElementById("restbox").innerHTML = rb; document.body.classList.toggle("resting", !!rb);
   hydratePhotos(app);
+  composerSync();
+  if (tab === "coach") chatScroll();
   celebrate();
 }
 function tick(force) {
@@ -1335,17 +1780,23 @@ document.addEventListener("change", e => {
   if (el.dataset?.change === "cmpA" || el.dataset?.change === "cmpB") { S.ui[el.dataset.change === "cmpA" ? "ca" : "cb"] = el.value; save(); cmpSheet(); }
   if (el.id === "photoIn" && el.files?.[0]) addPhoto(el.files[0]);
   if (el.id === "dayIn" && el.value) setDay(el.value);
-  if (el.id === "imp" && el.files?.[0]) { const r = new FileReader(); r.onload = () => { try { const s = JSON.parse(r.result); if (!s.days) throw 0; closeSheet(); act("Données restaurées", () => { S = migrate(s); if (S.plan) { PLAN = S.plan; planSrc = "local"; } }); } catch (x) { toast("Fichier invalide."); } }; r.readAsText(el.files[0]); }
+  if (el.id === "imp" && el.files?.[0]) { const r = new FileReader(); r.onload = () => { try { const s = JSON.parse(r.result); if (!s.days) throw 0; closeSheet(); const cc = s._coach; delete s._coach;
+    if (cc && Array.isArray(cc.mem) && Array.isArray(cc.view)) { MEM = cc.mem; CH = { v: 1, seg: null, view: cc.view }; memSave(); chatSave(); }
+    act("Données restaurées", () => { S = migrate(s); if (S.plan) { PLAN = S.plan; planSrc = "local"; } }); } catch (x) { toast("Fichier invalide."); } }; r.readAsText(el.files[0]); }
 });
 document.addEventListener("keydown", e => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   if (e.target.id === "mealText") { e.preventDefault(); submitMeal(); }
   if (e.target.id === "codeIn") { e.preventDefault(); A.unlock(); }
   if (e.target.id === "askText") { e.preventDefault(); A.ask({}); }
+  if (e.target.id === "chatIn") { e.preventDefault(); A.chatSend(); }
 });
 document.addEventListener("input", e => { if (e.target.id === "cmpR") { const v = +e.target.value; document.getElementById("cmpB")?.style.setProperty("clip-path", `inset(0 ${100 - v}% 0 0)`); document.getElementById("cmpL")?.style.setProperty("left", v + "%"); } if (e.target.tagName === "TEXTAREA") { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; } });
 document.getElementById("toastUndo").onclick = () => { if (undoSnap) { S = JSON.parse(undoSnap); undoSnap = null; save(); render(); } document.getElementById("toast").classList.remove("show"); };
 document.getElementById("sheetBg").onclick = closeSheet;
+document.addEventListener("focusin", e => { if (e.target.id === "chatIn") { document.body.classList.add("kb"); setTimeout(() => chatScroll(true), 350); } });
+document.addEventListener("focusout", e => { if (e.target.id === "chatIn") setTimeout(() => { if (document.activeElement?.id !== "chatIn") { const st = chatStick; document.body.classList.remove("kb"); if (st) chatScroll(true); } }, 100); });
+window.addEventListener("scroll", () => { if (tab === "coach") chatStick = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140; }, { passive: true });
 // Revenu après 30 min : retour sur aujourd'hui, pour ne pas noter sur un vieux jour par erreur.
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); return; } if (sel && !S.active && Date.now() - hiddenAt > 30 * 60000) { sel = null; window.scrollTo(0, 0); } if (!document.getElementById("sheet").classList.contains("show")) render(); });
