@@ -30,7 +30,7 @@ const shortDate = k => dOf(k).toLocaleDateString("fr-FR", { day: "numeric", mont
 const hmTxt = t => t ? t.replace(":", " h ") : "";
 const restTxt = s => s >= 60 ? (s % 60 ? `${Math.floor(s / 60)} min ${s % 60}` : `${s / 60} min`) : `${s} s`;
 const round2 = n => Math.round(n * 100) / 100;
-const LS = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+const LS = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { if (!LS.warned) { LS.warned = true; setTimeout(() => toast("Mémoire de Coach pleine : sauvegarde tes données (Réglages) avant tout."), 0); } } } };
 
 /* ================= État ================= */
 const KEY = "coach.v1";
@@ -801,7 +801,7 @@ function viewToday() {
   const k = cur(), p = past(), d = peek(k), dp = dayPlan(k), m = macros(d.meals), left = dp.kcal - m.kcal;
   const tips = foodTips(k), rem = p ? [] : PLAN.reminders.filter(r => k >= r.from && k <= r.to), hs = habitsFor(k);
   const adv = S.ui.advice?.k === k ? S.ui.advice.t : "";
-  return header(p ? "Correction" : "Aujourd'hui", p ? "Jour passé" : PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + (p ? "" : installCard()) + dayBar(k) + weekStrip(k) + sessionHero(k) + progressCard() + `
+  return header(p ? "Correction" : "Aujourd'hui", p ? "Jour passé" : PLAN.owner ? `Salut ${esc(PLAN.owner)}` : "Salut", phaseChip(k)) + (p ? "" : installCard()) + dayBar(k) + weekStrip(k) + sessionHero(k) + progressCard() + (p ? "" : backupCard()) + `
   ${Host.note ? note("warn", esc(Host.note)) + '<div style="height:12px"></div>' : ""}
   <button class="card tap" data-act="go" data-t="food" style="text-align:left">
     <div class="row" style="gap:18px;align-items:center">${kcalRing(m.kcal / dp.kcal, 112, 12, `<span class="num" style="font-size:30px">${int(Math.abs(left))}</span><span class="xs mut b" style="margin-top:3px">${left >= 0 ? "kcal restantes" : "kcal en trop"}</span>`)}
@@ -814,6 +814,24 @@ function viewToday() {
   <div class="tiles">${hs.map(h => `<button class="tile ${habitDone(h, k) ? "on" : ""}" data-act="habit" data-id="${h.id}"><span class="ic">${habitDone(h, k) ? I.check : I[h.icon] || I.check}</span>${nb(h.label)}</button>`).join("")}</div>
   ${rem.length ? `<h2>Rappels</h2>${rem.map(r => note("info", esc(r.text), /photo/i.test(r.text) ? I.camera : I.bell)).join("")}` : ""}
   ${Host.sample && !p && !Host.sample.api ? `<div style="height:16px"></div><button class="cta soft" data-act="askCoach">${I.spark} Demander au coach</button>` : ""}`;
+}
+// Sauvegarde : tout vit sur ce téléphone. Rappel tous les 7 jours, tant qu'il y a une semaine de données à perdre.
+let photoFiles = null;
+async function prepPhotos() { // fichiers prêts AVANT le geste : Safari n'ouvre le partage que dans la seconde qui suit le toucher
+  if (photoFiles?.n === S.photos.length || !S.photos.length || !window.indexedDB) return;
+  try { const out = []; for (const ph of S.photos.slice().sort((a, b) => a.d < b.d ? -1 : 1)) { const b = await PDB.get(ph.id); if (b) out.push(new File([b], `coach-${ph.d}-${ph.pose}.jpg`, { type: "image/jpeg" })); } photoFiles = Object.assign(out, { n: S.photos.length }); } catch (e) {}
+}
+function backupDue() {
+  if (Host.kind === "claude" || allKeys().length < 7) return false;
+  if (S.ui.backupSnooze && diffDays(S.ui.backupSnooze, today()) < 3) return false;
+  return !S.ui.lastBackup || diffDays(S.ui.lastBackup, today()) >= 7;
+}
+function backupCard() {
+  if (!backupDue()) return "";
+  const last = S.ui.lastBackup, n = allKeys().length; if (S.photos.length) prepPhotos();
+  return `<div class="card tight"><div class="lbl" style="color:var(--warn)">${I.lock.replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px;margin-right:6px"')}${last ? `Dernière sauvegarde il y a ${plural(diffDays(last, today()), "jour")}` : "Ta progression n'est sauvegardée nulle part"}</div>
+    <div class="sm" style="margin-top:6px">${plural(n, "jour")} de séances, charges, repas et pesées vivent seulement sur ce téléphone. Icône supprimée ou iPhone changé : tout part. Range une copie dans Fichiers, sur iCloud Drive.${S.photos.length ? " Tes photos : enregistre-les dans Photos." : ""}</div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="cta acc sm" data-act="export">Sauvegarder</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}<button class="cta soft sm" data-act="backupLater">Plus tard</button></div></div>`;
 }
 // Accueil : une seule entrée pour tout raconter au coach ; il remplit repas, séance, marche, habitudes et pesée.
 function coachCard(k) {
@@ -1003,18 +1021,19 @@ function aiCard() {
     <div class="xs mut" style="margin-top:8px">Sans clé : tout marche quand même, analyse hors ligne sur le téléphone.</div></div>`;
 }
 function settingsSheet() {
+  if (S.photos.length) prepPhotos();
   sheet(`<h3>Réglages</h3>
   <div class="card tight"><div class="lbl">Programme</div><div class="b" style="margin-top:2px">${esc(PLAN.title || PLAN.program.name)}</div><div class="sm mut">${planSrc === "demo" ? "Démo. Déverrouille ton programme avec ton code." : planSrc === "file" ? "Servi en privé dans Claude." : "Déchiffré et gardé sur ce téléphone."}</div></div>
-  <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : "Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. Les photos restent hors de la sauvegarde."}</div></div>
+  <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : `Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. ${S.ui.lastBackup ? `Dernière sauvegarde : ${S.ui.lastBackup === today() ? "aujourd'hui" : `il y a ${plural(diffDays(S.ui.lastBackup, today()), "jour")}`}.` : "<b>Jamais sauvegardées.</b>"} Les photos restent hors du fichier : « Mes photos » les met dans l'app Photos.`}</div></div>
   ${Host.kind === "claude" ? `<div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : "En attente de ton accord : il sera demandé à la première analyse."}</div></div>` : aiCard()}
   ${hasEnc ? `<button class="cta ${planSrc === "demo" ? "acc" : "soft"} sm" data-act="relock">${I.lock} ${planSrc === "demo" ? "Entrer mon code" : "Recharger mon programme"}</button><div style="height:8px"></div>` : ""}
-  ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button></div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
+  ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}</div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
   <button class="cta soft sm" data-act="closeSheet">Fermer</button>`);
 }
 
 /* ================= IA par clé API : Claude Opus 5.5, effort moyen ================= */
 // Hors de Claude, l'app parle directement à l'API Anthropic avec la clé de l'utilisateur, gardée sur ce téléphone seulement.
-const AI_MODEL = "claude-opus-5-5", AI_NAME = "Claude Opus 5.5", KEYK = "coach.apikey", COSTK = "coach.aicost";
+const AI_MODEL = "claude-opus-5-5", AI_NAME = "Claude Opus 5.5", KEYK = "coach.apikey", COSTK = "coach.aicost", SPEND_CAP = 20; // limite mensuelle réglée dans la console Anthropic
 let SDK = null;
 const apiKey = () => { try { return localStorage.getItem(KEYK) || ""; } catch (e) { return ""; } };
 function aiCost(u) {
@@ -1210,12 +1229,18 @@ Remplir l'app à sa place (le plus important)
 - Dès qu'il raconte ce qu'il a mangé, bu ou pris (créatine, café), sa séance, sa marche, ses pas, son poids, son tour de taille ou ses habitudes : tu le notes toi-même avec les outils, sans demander la permission. Il dicte souvent à la voix : devine le sens malgré les fautes de transcription.
 - La journée de l'app va de 4 h à 4 h : à 1 h du matin, « aujourd'hui » est encore la veille du calendrier. Convertis « ce matin », « hier », « vendredi » en date AAAA-MM-JJ avec <etat>. Jamais de date future.
 - Heures en HH:MM. Heure inconnue : celle du repas prévu qui correspond, sinon une heure plausible.
-- Repas : un élément par aliment, quantité dans le nom (« Avoine · 60 g »). Valeurs réalistes ; viande, riz et patate douce en poids cru sauf s'il dit « cuit ». S'il a mangé un repas du plan, mets son plan_meal_id. ecart = hors plan (sucré, alcool, fast-food, boisson énergisante).
+- Repas du plan mangé tel quel (« comme prévu », « mon repas de midi ») : log_meals avec plan_meal_id et as_planned: true, sans rien estimer. S'il a changé quelque chose, note les aliments un par un.
+- Écart prévu par son plan (burger, tacos…) : cheat: true ; l'app le compte dans sa limite par semaine. Au-delà de la limite, dis-le franchement.
+- Autres repas : un élément par aliment, quantité dans le nom (« Avoine · 60 g »). Valeurs réalistes ; viande, riz et patate douce en poids cru sauf s'il dit « cuit ». S'il a mangé un repas du plan, mets son plan_meal_id. ecart = hors plan (sucré, alcool, fast-food, boisson énergisante).
 - Séance de muscu : log_workout avec les noms d'exercices du programme et seulement les séries faites. Charge inconnue : reprends celle de sa dernière séance (get_exercise) et dis-le.
 - Marche, pas, cardio hors séance : log_activity. Le tapis de fin de séance : finishers de log_workout.
-- Pas de doublon : regarde « Déjà noté » dans <etat>, ou get_day pour un autre jour. Pour corriger : update_meal, delete_entry, ou log_workout qui remplace les exercices du même nom.
+- Pas de doublon : regarde « Déjà noté » dans <etat> (un repas du plan marqué « noté » l'est déjà), ou get_day pour un autre jour. Pour corriger : update_meal, delete_entry, ou log_workout qui remplace les exercices du même nom.
 - S'il manque une info qui change beaucoup le résultat (quantité d'un plat calorique, charge d'un exercice), note ce qui est sûr puis pose UNE question courte. Quand il répond, complète sans renoter le reste.
 - Après avoir noté : une ligne qui résume, puis ton conseil ou ta question. L'app affiche aussi la liste exacte de ce que tu as noté, avec un bouton pour annuler.
+
+Juger sa progression
+- « Où il en est » dans <etat> vient des calculs de l'app (les mêmes que l'onglet Suivi) : moyenne de poids, rythme, maintenance mesurée, objectifs datés de son plan. Appuie-toi dessus, chiffres à l'appui.
+- Tu ne changes jamais ses calories ni son programme toi-même : c'est la règle de son plan qui décide, et seulement sur des moyennes de semaine. Une pesée isolée ne veut rien dire.
 
 Mémoire
 - remember : un fait durable sur lui qui servira plus tard (préférences, contraintes, horaires habituels, matériel, douleur signalée, objectif perso). Pas ce que l'app enregistre déjà (repas, séances, pesées). forget : s'il dit que ce n'est plus vrai.
@@ -1244,6 +1269,22 @@ function dayLine(k, full) {
   L.push(`Habitudes : ${habitsFor(k).map(h => `${h.id} ${habitDone(h, k) ? "oui" : "non"}`).join(", ")}.${w ? ` Poids ${fmt(w.kg)} kg.` : ""}${wa ? ` Taille ${fmt(wa.cm)} cm.` : ""}`);
   return L.join("\n");
 }
+// Ce que l'app sait de sa progression, en clair pour le coach : mêmes calculs que l'onglet Suivi.
+function coachProgress() {
+  const t = today(), A = analysis(), ad = adaptive(), ph = phaseNear(t), L = [], strip = h => String(h).replace(/<[^>]+>/g, "");
+  const wk = Math.floor(diffDays(ph.from, t) / 7) + 1, nW = Math.ceil((diffDays(ph.from, ph.to) + 1) / 7);
+  L.push(`Phase ${ph.name}, semaine ${Math.max(1, Math.min(wk, nW))}/${nW}.${deloadOn(t) ? " Semaine allégée en cours." : ""}${refeedOn(t) ? " Semaine de recharge en cours." : ""}`);
+  L.push(A.a0 != null ? `Poids moyen sur 7 jours : ${fmt(A.a0, 2)} kg${A.loss1 != null ? ` (${A.loss1 >= 0 ? "−" : "+"}${fmt(Math.abs(A.loss1), 2)} kg en une semaine)` : ""}.` : "Poids moyen : pas assez de pesées cette semaine (3 minimum).");
+  if (ad.band) L.push(`Rythme visé par son plan : ${ad.band.metric === "loss" ? "perte" : "prise"} de ${fmt(ad.band.lo, 1)} à ${fmt(ad.band.hi, 1)} kg par semaine.`);
+  L.push(ad.ok ? `Mesuré sur 3 semaines : maintenance ≈ ${int(ad.tdee)} kcal ; il mange ${int(ad.intake)} kcal/j en moyenne pour ${int(ad.plan)} prévues ; ${ad.perWeek <= 0 ? "−" : "+"}${fmt(Math.abs(ad.perWeek), 2)} kg/sem.` : `Maintenance pas encore mesurable : encore ${plural(ad.need, "jour")} de repas notés en entier.`);
+  if (A.rule?.do) L.push(`Règle de son plan qui s'applique maintenant : ${A.rule.do}`);
+  for (const g of (PLAN.tracking.goals || []).filter(g => g.date >= t)) L.push(`Objectifs au ${longDate(g.date).toLowerCase()} : ${g.items.map(i => { if (i.ref && i.ref > t) return `${i.label} → à suivre (référence le ${longDate(i.ref).toLowerCase()})`; const st = goalStatus(i); return `${i.label} → ${st.ok ? "atteint" : st.txt || "à suivre"}`; }).join(" ; ")}.`);
+  const calls = coachCalls().map(c => strip(c.t)); if (calls.length) L.push(`Alertes de l'app : ${calls.join(" ")}`);
+  const stal = [...new Set(progDays().flatMap(p => p.exercises.map(e => e.name)))].filter(stalled); if (stal.length) L.push(`Stagnation sur 4 séances : ${stal.join(", ")}.`);
+  if (PLAN.nutrition.cheat) L.push(`Écarts cette semaine : ${weekCheats(t)}/${PLAN.nutrition.cheat.perWeek}.`);
+  const st = streak(); L.push(`Série : ${plural(st.n, "jour validé")} d'affilée (record ${st.best}). Score du jour : ${dayScore(t).total}/100.`);
+  return L.join("\n");
+}
 function coachState(first, me) {
   const t = today(), y = addDays(t, -1), h = new Date().getHours(), nx = sessionFor(t), und = CH.undone || [];
   const shown = sel && cur() !== t ? `\nJour affiché dans l'app : ${longDate(cur())} (${cur()}) : il corrige peut-être ce jour-là.` : "";
@@ -1251,8 +1292,8 @@ function coachState(first, me) {
 Maintenant : ${longDate(t)} (${t}), ${nowHM()}.${h < DAY_START ? ` Il est après minuit : pour l'app c'est encore le ${t}.` : ""}${shown}${und.length ? `\nIl a annulé ou effacé : ${und.join(" ; ")}. Ne le renote pas sans lui demander.` : ""}
 Aujourd'hui (${t}) :
 ${dayLine(t, true)}${shown ? `\nJour affiché (${cur()}) :\n${dayLine(cur(), true)}` : ""}
-Ce que tu sais de lui : ${MEM.length ? MEM.map(m => `[${m.id}] ${m.text}`).join(" ; ") : "rien pour l'instant"}.
-Le reste (hier, jours d'avant, plan) : vu plus haut dans la conversation, ou get_day.
+Ce que tu sais de lui : ${MEM.length ? MEM.map(m => `[${m.id}] ${m.text}`).join(" ; ") : "rien pour l'instant"}.${PLAN.nutrition.cheat ? `\nÉcarts cette semaine : ${weekCheats(t)}/${PLAN.nutrition.cheat.perWeek}.` : ""}
+Le reste (hier, jours d'avant, progression) : vu plus haut dans la conversation, ou get_day.
 </etat>`;
   const week = Array.from({ length: 6 }, (_, i) => addDays(t, -2 - i)).map(k => { const d = peek(k), m = macros(d.meals), w = S.weights.find(x => x.d === k);
     return `${k} : ${d.meals.length ? `${int(m.kcal)} kcal, ${int(m.protein)} g P` : "repas non notés"}${d.workout ? `, séance ${d.workout.name}` : ""}${d.acts?.length ? `, ${d.acts.map(actTxt).join(" + ")}` : ""}${w ? `, ${fmt(w.kg)} kg` : ""}`; }).join("\n");
@@ -1266,7 +1307,9 @@ Hier (${y}) :
 ${dayLine(y, true)}
 Jours d'avant :
 ${week}
-Prochaine séance prévue : ${nx.done ? "faite aujourd'hui" : `[${nx.pd?.id}] ${nx.pd?.name}`}. Phase : ${phaseNear(t).name}.${prev.length ? `
+Prochaine séance prévue : ${nx.done ? "faite aujourd'hui" : `[${nx.pd?.id}] ${nx.pd?.name}`}.
+Où il en est :
+${coachProgress()}${prev.length ? `
 Nouvelle session de conversation : voici vos derniers échanges, pour enchaîner logiquement :
 ${prev.map(m => `${m.r === "me" ? "Lui" : "Toi"} (${new Date(m.t).toLocaleString("fr-FR", { weekday: "short", hour: "2-digit", minute: "2-digit" })}) : ${String(m.text).replace(/\s+/g, " ").slice(0, 500)}`).join("\n")}` : ""}
 </etat>`;
@@ -1277,7 +1320,10 @@ function coachTools() {
   const D = { type: "string", description: "Jour de l'app, AAAA-MM-JJ" }, T = { type: "string", description: "Heure HH:MM" }, N = d => ({ type: "number", description: d });
   const tools = [
     { name: "log_meals", description: "Note des aliments ou boissons consommés, un élément par aliment. Plusieurs repas ou plusieurs jours : un seul appel avec tous les éléments.",
-      input_schema: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { day: D, time: T, name: { type: "string", description: "Aliment et quantité, ex. « Avoine · 60 g »" }, kcal: N("kcal"), protein: N("protéines, g"), carbs: N("glucides, g"), fat: N("lipides, g"), ecart: { type: "boolean" }, plan_meal_id: { type: "string", description: "Identifiant du repas du plan auquel il correspond (m1…), sinon absent" } }, required: ["day", "time", "name", "kcal", "protein", "carbs", "fat"] } } }, required: ["items"] } },
+      input_schema: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { day: D, time: T, name: { type: "string", description: "Aliment et quantité, ex. « Avoine · 60 g »" }, kcal: N("kcal"), protein: N("protéines, g"), carbs: N("glucides, g"), fat: N("lipides, g"), ecart: { type: "boolean" },
+        plan_meal_id: { type: "string", description: "Identifiant du repas du plan auquel il correspond (m1…), sinon absent" },
+        as_planned: { type: "boolean", description: "true = repas du plan mangé tel quel : l'app reprend ses valeurs exactes (plan_meal_id requis ; name et valeurs inutiles)" },
+        cheat: { type: "boolean", description: "true = l'écart prévu par son plan (voir « Écart prévu ») : compté dans sa limite par semaine. Valeurs du plan si tu n'en donnes pas" } }, required: ["day"] } } }, required: ["items"] } },
     { name: "update_meal", description: "Corrige un aliment déjà noté (id donné dans <etat> ou get_day). Ne donne que les champs à changer.",
       input_schema: { type: "object", properties: { day: D, id: { type: "string" }, name: { type: "string" }, time: T, kcal: N("kcal"), protein: N("g"), carbs: N("g"), fat: N("g"), ecart: { type: "boolean" } }, required: ["day", "id"] } },
     { name: "delete_entry", description: "Supprime un aliment ou une activité déjà noté, par son id.",
@@ -1324,13 +1370,20 @@ const COACH_RUN = {
     if (!Array.isArray(x.items) || !x.items.length) throw tErr("items vide.");
     if (x.items.length > 40) throw tErr("40 éléments maximum par appel.");
     const rows = x.items.map(i => {
-      const k = vDay(i.day), name = String(i.name || "").trim().slice(0, 80); if (!name) throw tErr("name vide.");
-      const pm = i.plan_meal_id ? dayPlan(k).meals.find(m => m.id === i.plan_meal_id) : null;
+      const k = vDay(i.day), pm = i.plan_meal_id ? dayPlan(k).meals.find(m => m.id === i.plan_meal_id) : null;
       if (i.plan_meal_id && !pm) throw tErr(`plan_meal_id inconnu : ${i.plan_meal_id}`);
-      return { k, m: { id: uid(), name, kcal: Math.round(vNum(i.kcal, 0, 5000, "kcal")), prot: vNum(i.protein, 0, 400, "protein"), carbs: vNum(i.carbs, 0, 800, "carbs"), fat: vNum(i.fat, 0, 400, "fat"), ecart: !!i.ecart, time: vHM(i.time, pm?.time || nowHM()), food: norm(name), src: "coach", ...(pm ? { planId: pm.id } : {}) } };
+      // Repas du plan mangé tel quel : mêmes valeurs que le bouton « Mangé », au gramme près (c'est sur elles que l'app mesure ta maintenance).
+      if (i.as_planned) { if (!pm) throw tErr("as_planned demande un plan_meal_id."); return { k, m: { id: uid(), name: `${pm.slot} (plan)`, kcal: pm.kcal, prot: pm.p, carbs: pm.c, fat: pm.f, time: vHM(i.time, pm.time), planId: pm.id, src: "coach" } }; }
+      const c = i.cheat ? PLAN.nutrition.cheat : null; if (i.cheat && !c) throw tErr("Son plan ne prévoit pas d'écart.");
+      const name = String(i.name || c?.label || "").trim().slice(0, 80); if (!name) throw tErr("name vide.");
+      if (!c && !given(i.kcal)) throw tErr(`kcal manquant pour « ${name} ».`);
+      const v = (f, d, lo, hi) => given(i[f]) ? vNum(i[f], lo, hi, f) : d || 0;
+      return { k, m: { id: uid(), name, kcal: Math.round(v("kcal", c?.kcal, 0, 5000)), prot: v("protein", c?.p, 0, 400), carbs: v("carbs", c?.c, 0, 800), fat: v("fat", c?.f, 0, 400), ecart: !!(i.ecart || c), time: vHM(i.time, pm?.time || (c && dayPlan(k).meals.find(m => m.id === c.meal)?.time) || nowHM()), food: norm(name), src: "coach",
+        ...(c ? { kind: "cheat", planId: pm?.id || c.meal } : pm ? { planId: pm.id } : {}) } };
     });
-    for (const { k, m } of rows) { day(k).meals.push(m); R.ops.push({ t: "meal", k, id: m.id }); R.acts.push({ k, tab: "food", txt: `${m.time} · ${m.name} · ${int(m.kcal)} kcal` }); }
-    return "Noté : " + rows.map(({ k, m }) => `[${m.id}] ${k} ${m.time} ${m.name}`).join(" ; ");
+    for (const { k, m } of rows) { day(k).meals.push(m); R.ops.push({ t: "meal", k, id: m.id }); R.acts.push({ k, tab: "food", txt: `${m.time} · ${m.name} · ${int(m.kcal)} kcal${m.kind === "cheat" ? ` · écart ${weekCheats(k)}/${PLAN.nutrition.cheat.perWeek} de la semaine` : ""}` }); }
+    const ch = rows.find(r => r.m.kind === "cheat");
+    return "Noté : " + rows.map(({ k, m }) => `[${m.id}] ${k} ${m.time} ${m.name} ${int(m.kcal)} kcal`).join(" ; ") + (ch ? `. Écarts de cette semaine : ${weekCheats(ch.k)}/${PLAN.nutrition.cheat.perWeek}.` : "");
   },
   update_meal(x, R) {
     const k = vDay(x.day), m = peek(k).meals.find(y => y.id === x.id); if (!m) throw tErr(`Aucun aliment ${x.id} le ${k}. Regarde get_day.`);
@@ -1552,8 +1605,11 @@ function viewCoach() {
   const thread = V.map(m => { const dk = keyOf(new Date(m.t - DAY_START * 36e5)), sep = dk !== lastDay ? `<div class="dsep">${dk === today() ? "Aujourd'hui" : longDate(dk)}</div>` : ""; lastDay = dk; return sep + chatBubble(m); }).join("");
   const intro = `<div class="card"><div class="lbl">${AI_NAME} · effort moyen</div><p style="margin:8px 0 0;line-height:1.45">Raconte-lui ta journée comme tu parles, au clavier ou au micro : « ce matin 60 g d'avoine à 9 h, marché 40 min, séance dos, rowing 3 × 10 à 60 kg… ». <b>Il note tout dans l'app</b>, te pose les questions qui manquent, et suit la conversation d'un message à l'autre.</p></div>
     <div class="quick" style="flex-wrap:wrap;margin:0 0 12px;padding:0">${["Qu'est-ce qu'il me reste à manger aujourd'hui ?", "Bilan de ma semaine", "Je suis fatigué, j'adapte quoi ?"].map(q => `<button class="pill" data-act="chatQuick" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
-  return header(`Ce mois : ${c.usd.toLocaleString("fr-FR", { style: "currency", currency: "USD", maximumFractionDigits: 2 })} · ${plural(c.n, "appel")}`, "Coach", `<button class="chip" data-act="coachMem">${small(I.book, 14)} Ce qu'il retient · ${MEM.length}</button>`)
-    + `<div class="chat">${V.length ? thread : intro}</div>`;
+  const usd = v => v.toLocaleString("fr-FR", { style: "currency", currency: "USD", maximumFractionDigits: v < 10 ? 2 : 0 }), now = new Date(Date.now() - DAY_START * 36e5), dom = now.getDate(), dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const proj = dom >= 3 && c.usd > 0 ? c.usd / dom * dim : null, cut = proj > SPEND_CAP ? Math.ceil(SPEND_CAP / (c.usd / dom)) : null;
+  const warn = cut && cut <= dim ? note("warn", `À ce rythme : environ ${usd(proj)} ce mois. Ta limite de ${SPEND_CAP} $ couperait l'IA vers le ${cut}. Regroupe ce que tu as à dire en un message : c'est le nombre de messages qui coûte.`) : "";
+  return header(`Ce mois : ${usd(c.usd)}${proj ? ` · ~${usd(proj)} au rythme actuel` : ""}`, "Coach", `<button class="chip" data-act="coachMem">${small(I.book, 14)} Ce qu'il retient · ${MEM.length}</button>`)
+    + warn + `<div class="chat">${V.length ? thread : intro}</div>`;
 }
 // La zone de saisie vit hors de l'écran redessiné : le clavier reste ouvert et le texte en cours n'est jamais perdu.
 function composerSync() {
@@ -1685,8 +1741,18 @@ const A = {
   demo: () => { locked = false; S.ui.demo = true; save(); go("today"); },
   relock: () => { closeSheet(); locked = true; render(); },
   export: async () => { const blob = new Blob([JSON.stringify({ ...S, _coach: { mem: MEM, view: CH.view.slice(-200) } })], { type: "application/json" }), file = new File([blob], "coach-" + today() + ".json", { type: "application/json" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: "Sauvegarde Coach" }); return; } catch (e) { if (e.name === "AbortError") return; } }
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); },
+    const done = () => { S.ui.lastBackup = today(); delete S.ui.backupSnooze; save(); render(); toast("Sauvegarde faite. Garde le fichier dans Fichiers ou iCloud Drive."); };
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: "Sauvegarde Coach" }); done(); return; } catch (e) { if (e.name === "AbortError") return; } }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); done(); },
+  photoExport: async () => {
+    if (!S.photos.length) return;
+    if (photoFiles?.n !== S.photos.length) await prepPhotos();
+    const files = photoFiles || [];
+    if (!files.length) { toast("Aucune photo trouvée sur ce téléphone."); return; }
+    if (!(navigator.canShare && navigator.canShare({ files }))) { toast("Partage d'images indisponible ici."); return; }
+    try { await navigator.share({ files }); S.ui.lastPhotoExport = today(); save(); toast(`Touche « Enregistrer ${files.length} images » pour les mettre dans Photos.`); } catch (e) { if (e?.name !== "AbortError") toast("Ouvre la feuille de partage à nouveau : touche encore « Mes photos »."); }
+  },
+  backupLater: () => { S.ui.backupSnooze = today(); save(); render(); },
   import: () => document.getElementById("imp")?.click(),
   askCoach: () => Host.sample?.api ? go("coach") : coachSheet(),
   askCoachOld: () => coachSheet(),
@@ -1807,6 +1873,7 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
   if (S.active) tab = "gym";
   try { if (!window.indexedDB) photosOK = false; else await Promise.race([PDB.open(), new Promise((_, rej) => setTimeout(() => rej(0), 3000))]); } catch (e) { photosOK = false; }
   aiBoot();
+  try { if (installed()) navigator.storage?.persist?.().catch(() => {}); } catch (e) {} // demande à iOS de ne jamais purger les données de l'app
   render();
   checkpointPopup();
   claudeBoot();
