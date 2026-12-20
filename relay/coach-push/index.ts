@@ -176,7 +176,12 @@ async function tick() {
     const lag = Math.max(0, Math.round((Date.now() - new Date(j.due_at).getTime()) / 1000));
     if (lag > j.ttl) { late++; await sql`update coach_push.jobs set sent_at = now(), status = 0, lock_at = null where id = ${j.id}`; continue; } // trop tard pour servir
     const r = await send(j.endpoint, unb64u(j.body), Math.max(60, j.ttl - lag), j.urgency, j.topic);
-    if (r.status >= 200 && r.status < 300) { sent++; await sql`update coach_push.jobs set sent_at = now(), status = ${r.status}, lock_at = null where id = ${j.id}`; continue; }
+    if (r.status >= 200 && r.status < 300) {
+      sent++; await sql`update coach_push.jobs set sent_at = now(), status = ${r.status}, lock_at = null where id = ${j.id}`;
+      // Un envoi accepté efface un ancien refus : l'alerte de Réglages ne reste pas après le retour à la normale.
+      await sql`update coach_push.devices set last_status = ${r.status}, last_reason = '' where id = ${j.device_id} and last_status is not null and (last_status < 200 or last_status >= 300)`;
+      continue;
+    }
     failed++;
     if (r.status === 404 || r.status === 410) await dead(j.device_id, r);
     else if ((r.status === 0 || r.status === 429 || r.status >= 500) && j.tries < 3) await sql`update coach_push.jobs set lock_at = null, status = ${r.status}, retry_at = now() + make_interval(secs => ${45 * j.tries}) where id = ${j.id}`;

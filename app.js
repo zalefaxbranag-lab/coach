@@ -47,11 +47,13 @@ function migrate(s) {
   for (const k in m.days) { const d = m.days[k]; if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !isObj(d)) { delete m.days[k]; continue; }
     m.days[k] = { ...blankDay(), ...d, checks: isObj(d.checks) ? d.checks : {}, meals: Array.isArray(d.meals) ? d.meals.filter(isObj) : [], sets: Array.isArray(d.sets) ? d.sets.filter(isObj) : [], ...(d.acts ? { acts: Array.isArray(d.acts) ? d.acts.filter(isObj) : [] } : {}) }; }
   for (const f of ["weights", "waist", "adjust", "photos", "refeeds", "deloads"]) m[f] = Array.isArray(m[f]) ? m[f].filter(x => isObj(x) && (f === "adjust" ? typeof x.text === "string" && typeof x.phase === "string" && Number.isFinite(+x.kcal) : typeof x.d === "string" || x.from)) : [];
+  // Pesée ou tour de taille saisi en texte (« 84,5 ») dans une vieille sauvegarde : converti, sinon ignoré, jamais un graphique cassé.
+  for (const [f, u] of [["weights", "kg"], ["waist", "cm"]]) m[f] = m[f].map(x => ({ ...x, [u]: +String(x[u]).replace(",", ".") })).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.d) && x[u] > 0 && x[u] < 1000);
   for (const f of ["badges", "seen"]) if (!m[f] || typeof m[f] !== "object" || Array.isArray(m[f])) m[f] = {};
   if (!m.next || typeof m.next !== "object") m.next = {};
   // Ce que tu (ou le coach) as décidé pour un jour, tes horaires, tes contraintes : une entrée abîmée est ignorée.
-  m.ov = isObj(m.ov) ? m.ov : {}; const ovMin = addDays(today(), -150);
-  for (const k in m.ov) if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !isObj(m.ov[k]) || k < ovMin) delete m.ov[k];
+  m.ov = isObj(m.ov) ? m.ov : {};
+  for (const k in m.ov) if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !isObj(m.ov[k])) delete m.ov[k];
   m.prefs = isObj(m.prefs) ? m.prefs : {}; for (const f of ["train", "bed"]) if (m.prefs[f] != null && !/^\d{2}:\d{2}$/.test(m.prefs[f])) delete m.prefs[f];
   m.cons = Array.isArray(m.cons) ? m.cons.filter(c => isObj(c) && typeof c.text === "string" && Array.isArray(c.ex)) : [];
   // Séance en cours : une forme abîmée (sans exercices, sans séries) empêcherait l'app de s'ouvrir. Elle est écartée, tes séries déjà notées restent.
@@ -76,7 +78,7 @@ let locked = false, hasEnc = false;
 let sel = null;
 // Repas noté sur un jour passé : l'heure du premier repas prévu pas encore noté, sinon 20 h.
 const pastTime = (k = cur()) => { const d = peek(k); return dayPlan(k).meals.find(x => !d.meals.some(y => y.planId === x.id))?.time || "20:00"; };
-const mealTime = planT => past() ? planT || pastTime() : planT && hm(planT) <= nowMin() ? planT : nowHM();
+const mealTime = planT => past() ? planT || pastTime() : planT && tOrd(planT) <= nowMin() ? planT : nowHM();
 function setDay(k) { const t = today(); if (!k || k > t) k = t; sel = k === t ? null : k; openDay = null; render(); window.scrollTo(0, 0); }
 const cur = () => sel && sel < today() ? sel : today();
 const past = () => cur() !== today();
@@ -531,6 +533,7 @@ function qtyOf(q, f) { // quantité lue dans un bout de texte, en g ou ml ; null
 function parseLocal(text) {
   let t = norm(text).replace(/(\d),(\d)/g, "$1.$2").replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (m, x, y) => +y ? String(+x / +y) : m).replace(/\b(\d+(?:\.\d+)?)\s*%/g, "$1 %");
   const tm = parseTime(t); t = tm.rest;
+  t = t.replace(/\bomelettes?\s+(?:de\s+|a\s+|aux?\s+|avec\s+)?(\d+(?:\.\d+)?|deux|trois|quatre|cinq|six)\s+(oeufs?)\b/g, "$1 $2"); // « omelette 3 oeufs » : les œufs, une fois
   // « 5 % », « 0 % » : sert à reconnaître l'aliment (steak haché 5 % ≠ 15 %), jamais compté comme une quantité.
   const noPct = s => s.replace(/\d+(?:\.\d+)?\s%|%/g, m => " ".repeat(m.length));
   const ecart = /\b(ecart|craque|triche|cheat)/.test(t);
@@ -551,7 +554,7 @@ function parseLocal(text) {
       if (q?.uw && /bol|assiette|part/.test(q.uw) && COOKED[f.n]) f = FOODS.find(x => x.n === COOKED[f.n]) || f;
       let g = !q ? (f.d || f.u || 100) : q.g != null ? q.g : (q.uw ? UNITW[q.uw] : (f.u || f.d || 100)) * (q.n ?? 1);
       g = Math.round(g); if (!(g > 0)) return;
-      const liquid = /lait|jus|soda|biere|vin|boisson|cafe|alcool/.test(norm(f.n));
+      const liquid = /lait|jus|soda|biere|vin|boisson|cafe|alcool|\bthe\b/.test(norm(f.n));
       items.push({ name: `${f.n} · ${g} ${liquid ? "ml" : "g"}`, kcal: Math.round(f.k * g / 100), prot: round2(f.p * g / 100), carbs: round2(f.c * g / 100), fat: round2(f.f * g / 100), ecart: !!f.x, food: norm(f.n) });
     });
     const left = rest.replace(/(\d+(?:\.\d+)?)\s*(kg|g|gr|grammes?|ml|cl|l|litres?)\b/g, " ").replace(new RegExp("\\b(" + Object.keys(UNITW).join("|") + ")s?\\b", "g"), " ").replace(STOPW, " ").replace(/\b(deux|trois|quatre|cinq|six|sept|huit|neuf|dix|demie?)\b/g, " ").replace(/[\d.]+/g, " ").replace(/\s+/g, " ").trim();
@@ -1034,8 +1037,12 @@ const POSES = [["face", "Corps de face"], ["dos", "Corps de dos"], ["profil", "C
 const poseName = p => (POSES.find(x => x[0] === p) || POSES[0])[1];
 const PDB = {
   p: null,
-  open() { return this.p ||= new Promise((res, rej) => { try { const r = indexedDB.open("coach-photos", 1); r.onupgradeneeded = () => r.result.createObjectStore("p"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
-  async run(mode, f) { const db = await this.open(); return new Promise((res, rej) => { const tx = db.transaction("p", mode), r = f(tx.objectStore("p")); tx.oncomplete = () => res(r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); }); },
+  open() { return this.p ||= new Promise((res, rej) => { try { const r = indexedDB.open("coach-photos", 1); r.onupgradeneeded = () => r.result.createObjectStore("p");
+    r.onsuccess = () => { const d = r.result; d.onversionchange = () => { d.close(); PDB.p = null; }; d.onclose = () => { PDB.p = null; }; res(d); }; r.onerror = () => { PDB.p = null; rej(r.error); }; } catch (e) { PDB.p = null; rej(e); } }); },
+  // iOS coupe parfois la base quand l'app dort (« connexion perdue ») : on la rouvre une fois au lieu d'échouer jusqu'au prochain lancement.
+  async run(mode, f, again = true) { const db = await this.open();
+    try { return await new Promise((res, rej) => { const tx = db.transaction("p", mode), r = f(tx.objectStore("p")); tx.oncomplete = () => res(r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); }); }
+    catch (e) { if (!again || !/InvalidStateError|UnknownError/.test(e?.name)) throw e; if (this.p) { try { db.close(); } catch (x) {} this.p = null; } return this.run(mode, f, false); } },
   put(id, b) { return this.run("readwrite", s => s.put(b, id)); }, get(id) { return this.run("readonly", s => s.get(id)); }, del(id) { return this.run("readwrite", s => s.delete(id)); },
 };
 const purl = new Map();
@@ -1101,12 +1108,15 @@ function formSheet(id) {
   ${garFormNote()}${deloadOn(today()) ? `<div style="height:12px"></div>${note("info", `Semaine allégée jusqu'au ${shortDate(rangeAt(S.deload, S.deloads, today()).to)} : une série de moins partout.`)}` : ""}
   <div style="height:14px"></div><button class="cta soft sm" data-act="startLate" data-id="${id}">${I.check} Déjà faite : la noter sans chrono</button>`);
 }
+// Ce que l'app reprend quand l'heure fixée pour aujourd'hui est retirée.
+const dayTimeBack = () => S.prefs.train ? `séance à ${hmTxt(S.prefs.train)}, ton heure d'habitude` : learnedTrain() ? `séance vers ${hmTxt(learnedTrain())}, d'après tes séances` : "plus d'heure fixe";
 // Adapter la séance du jour : heure (les repas suivent), intensité, ou pas de séance (elle passe au prochain jour d'entraînement).
 function adaptSheet() {
   const k = today(), ag = agenda(k), sm = sessMode(k), tt = trainTime(k), dl = deloadOn(k);
   sheet(`<h3>Ta séance d'aujourd'hui</h3><p class="sm mut" style="margin:-6px 2px 14px">${ag.pd ? `<b style="color:var(--ink)">${esc(ag.pd.name)}</b>. ` : ""}Je recale ta journée en fonction : repas, et suite de la semaine.</p>
   <div class="lbl" style="margin:0 2px 8px">Heure de la séance</div>
-  <div class="row" style="gap:8px"><input type="time" id="adT" class="tin" value="${tt?.t || ""}" aria-label="Heure de la séance"><button class="cta soft sm" style="width:auto;padding:0 20px" data-act="setTime">OK</button></div>
+  <div class="row" style="gap:8px"><input type="time" id="adT" class="tin" value="${tt?.t || ""}" aria-label="Heure de la séance"><button class="cta soft sm" style="width:auto;padding:0 20px" data-act="setTime">OK</button>${tt?.src === "day" ? `<button class="round" data-act="clearTime" aria-label="Retirer l'heure du jour">×</button>` : ""}</div>
+  ${tt?.src === "day" ? `<p class="xs mut" style="margin:8px 2px 0;line-height:1.4">Fixée pour aujourd'hui. × la retire : ${dayTimeBack()}.</p>` : ""}
   <div style="height:18px"></div><div class="lbl" style="margin:0 2px 8px">Intensité</div>
   ${dl ? `${note("info", `Semaine allégée de ton plan jusqu'au ${shortDate(rangeAt(S.deload, S.deloads, k).to)} : une série de moins partout.`)}<div style="height:8px"></div><button class="btn" data-act="stopDeload">Arrêter la semaine allégée</button>` : `<div class="seg" role="radiogroup" aria-label="Intensité">${[["normal", "Normale"], ["prudent", "Prudente"], ["light", "Allégée"]].map(([m, l]) => `<button class="${sm.m === m ? "on" : ""}" role="radio" aria-checked="${sm.m === m}" data-act="setMode" data-m="${m}">${l}</button>`).join("")}</div>
   <p class="xs mut" style="margin:8px 2px 0;line-height:1.4">Prudente : charges habituelles, tu gardes ta réserve, pas de record. Allégée : une série de moins partout.${sm.auto ? " Ta montre conseille prudente aujourd'hui." : ""}</p>`}
@@ -1372,7 +1382,7 @@ function viewFood() {
     const why = [x.adj ? `<b style="color:var(--info)">${x.adj.map(esc).join(" · ")}</b>` : "", !e && !cl && x.live ? `<b style="color:var(--info)">Ajusté pour finir ta journée pile : ${x.live.map(c => esc(chgTxt(c))).join(", ")}</b>` : "",
       x.byGym ? `Décalé après ta séance (prévu ${hmTxt(x.moved)}).` : x.byYou ? `Déplacé (prévu ${hmTxt(x.moved)}).` : ""].filter(Boolean).join("<br>");
     return `<div class="card meal ${e || cl ? "eaten" : ""} ${sk ? "skip" : ""} ${x.id === nextId ? "nextm" : ""} ${late ? "late" : ""}"><div class="row"><span class="time">${hmTxt(x.time)}</span><span class="grow b">${esc(x.slot)}</span>${x.post && dp.trains && !e && !cl && !sk ? '<span class="chip warn">après la salle · obligatoire</span>' : ""}${e ? `<span class="chip ok">${small(I.check, 14)} ${hmTxt(e.time)}</span>` : cl ? `<span class="chip ok">${small(I.check, 14)} remplacé</span>` : sk ? '<span class="chip">sauté</span>' : ""}</div>
-    <div class="items">${cl ? `Noté à la place : ${esc(cl.name)} · ${hmTxt(cl.time)}` : esc(e?.kind === "cheat" ? "À la place : " + cheat.label.toLowerCase() : e?.swap ? e.swap : x.items)}${why ? `<br>${why}` : ""}<br><span class="num" style="color:var(--ink);font-size:16px">${int(e ? e.kcal : cl ? cl.kcal : x.kcal)} kcal · ${fmt(e ? e.prot : cl ? cl.prot : x.p, 0)} g P</span></div>
+    <div class="items">${cl ? `Noté à la place : ${esc(cl.name)} · ${hmTxt(cl.time)}` : esc(e?.kind === "cheat" ? "À la place : " + (cheat?.label || "écart").toLowerCase() : e?.swap ? e.swap : x.items)}${why ? `<br>${why}` : ""}<br><span class="num" style="color:var(--ink);font-size:16px">${int(e ? e.kcal : cl ? cl.kcal : x.kcal)} kcal · ${fmt(e ? e.prot : cl ? cl.prot : x.p, 0)} g P</span></div>
     ${e ? "" : cl ? `<div class="btns"><button class="btn" data-act="notClaim" data-id="${cl.id}">C'était en plus</button></div>` : sk ? `<div class="btns"><button class="btn" data-act="unskip" data-id="${x.id}">Remettre</button></div>` : `<div class="btns"><button class="btn main" data-act="eatPlan" data-id="${x.id}">${I.check} Mangé</button>${PLAN.nutrition.swaps.some(s => s.meals.includes(x.id)) ? `<button class="btn" data-act="swapMeal" data-id="${x.id}">${I.swap} Remplacer</button>` : ""}${cheat && cheat.meal === x.id ? `<button class="btn" data-act="cheat" data-id="${x.id}">${esc(cheat.label)}</button>` : ""}<button class="btn" data-act="skipMeal" data-id="${x.id}">Sauté</button></div>`}</div>`; }).join("")}</div>
   ${dp.note ? `<p class="sm mut" style="margin:-2px 4px 6px">${esc(dp.note)}</p>` : ""}
   <h2>Journal <small>${plural(d.meals.length, "entrée")}</small></h2>
@@ -1397,7 +1407,7 @@ function viewTrack() {
   const nav = `<div class="sec"><div class="seg" role="tablist">${secs.map(([id, l]) => `<button class="${id === sec ? "on" : ""}" data-act="sec" data-s="${id}" role="tab" aria-selected="${id === sec}">${l}</button>`).join("")}</div></div>`;
   let out;
   if (sec === "bil") out = bilansCard() + `
-  ${(PLAN.tracking.goals || []).map(g => `<div class="card"><div class="row" style="margin-bottom:6px"><span class="grow" style="font:800 22px var(--fd)">${esc(g.title)}</span><span class="chip">${diffDays(k, g.date) >= 0 ? `J-${diffDays(k, g.date)}` : "passé"}</span></div>${g.items.map(it => { const st = goalStatus(it); return `<div class="goal ${st.ok ? "ok" : ""}"><span class="gi">${I.check}</span><div class="grow"><div class="b sm">${esc(it.label)}</div><div class="xs mut">${esc(st.txt)}</div></div></div>`; }).join("")}</div>`).join("")}
+  ${(PLAN.tracking.goals || []).map(g => `<div class="card"><div class="row" style="margin-bottom:6px"><span class="grow" style="font:800 22px var(--fd)">${esc(g.title)}</span><span class="chip">${diffDays(k, g.date) > 0 ? `J-${diffDays(k, g.date)}` : diffDays(k, g.date) === 0 ? "Jour J" : "passé"}</span></div>${g.items.map(it => { const st = goalStatus(it); return `<div class="goal ${st.ok ? "ok" : ""}"><span class="gi">${I.check}</span><div class="grow"><div class="b sm">${esc(it.label)}</div><div class="xs mut">${esc(st.txt)}</div></div></div>`; }).join("")}</div>`).join("")}
   ${badgesCard()}`;
   else if (sec === "corps") out = `
   ${phs.length > 1 ? `<div class="card"><div class="row"><div class="grow"><div class="lbl">Phase en cours</div><div class="b" style="font-size:19px">${esc(ph.name)}</div></div>${phaseChip(k)}</div>
@@ -1450,7 +1460,7 @@ function goalStatus(it) {
 function viewLock() {
   if (!lockOk && installCard(true)) return `<div class="lock"><div class="logo">${I.flame}</div><div><h1>Ton coach est prêt.</h1></div>${installCard(true)}<button class="link" data-act="lockAnyway">Continuer dans Safari quand même</button></div>`;
   return `<div class="lock"><div class="logo">${I.flame}</div><div><h1>Ton coach est prêt.</h1><p class="mut" style="margin-top:8px">Ton programme est chiffré : sans ton code, personne ne peut le lire, même sur Internet. Entre-le une seule fois sur ce téléphone.</p></div>
-  <div class="say"><input id="codeIn" placeholder="Ton code en 5 mots" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Code"><button class="send" data-act="unlock" aria-label="Déverrouiller">${busy ? '<span class="spin"></span>' : I.send}</button></div>
+  <div class="say"><input id="codeIn" placeholder="Ton code en 5 mots" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Code"><button class="send" data-act="unlock" aria-label="Déverrouiller">${busy ? '<span class="spin"></span>' : I.send}</button></div>
   <button class="link" data-act="demo">Voir la démo sans code</button></div>`;
 }
 
@@ -1466,7 +1476,7 @@ function mealSheet(m, isNew) {
   ${field("eKcal", "Calories", m.kcal || "", "numeric", "0")}${field("eProt", "Protéines (g)", m.prot || "", "decimal", "0")}${field("eCarbs", "Glucides (g)", m.carbs || "", "decimal", "0")}${field("eFat", "Lipides (g)", m.fat || "", "decimal", "0")}
   <div class="field"><span>Heure</span><input id="eTime" type="time" value="${esc(m.time || (past() ? pastTime() : nowHM()))}"></div>
   <label class="field"><span>C'était un écart</span><input id="eEcart" type="checkbox" ${m.ecart ? "checked" : ""}></label></div>
-  <button class="cta sm" data-act="saveMeal" data-id="${m.id || ""}">Enregistrer</button>${isNew ? "" : `<div style="height:8px"></div><button class="cta soft sm" style="color:#FF6B6B" data-act="delMeal" data-id="${m.id}">Supprimer</button>`}`);
+  <button class="cta sm" data-act="saveMeal" data-id="${m.id || ""}" data-k="${cur()}">Enregistrer</button>${isNew ? "" : `<div style="height:8px"></div><button class="cta soft sm" style="color:#FF6B6B" data-act="delMeal" data-id="${m.id}" data-k="${cur()}">Supprimer</button>`}`);
 }
 function padSheet() {
   const p = pad0; if (!p) return;
@@ -1503,6 +1513,7 @@ function settingsSheet() {
   ${hasEnc ? `<button class="cta ${planSrc === "demo" ? "acc" : "soft"} sm" data-act="relock">${I.lock} ${planSrc === "demo" ? "Entrer mon code" : "Recharger mon programme"}</button><div style="height:8px"></div>` : ""}
   ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}</div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
   <button class="cta soft sm" data-act="closeSheet">Fermer</button>`);
+  notifFill();
 }
 
 /* ================= IA par clé API : Claude Opus 5.5, effort moyen ================= */
@@ -1797,7 +1808,8 @@ function coachProgress() {
   L.push(`Décision de la semaine (calculée par l'app avec les règles de son plan, la même que dans Suivi) : ${D.verdict === "adjust" ? "AJUSTER, pas encore appliqué" : D.verdict === "wait" ? "ATTENDRE" : "NE RIEN CHANGER"}. « ${D.do} » ${D.why}${D.verdict === "adjust" ? " Il peut l'appliquer dans Suivi, ou toi avec plan_rule (weekly_rule) s'il te dit oui." : ""}`);
   const on = leversOn(ph, t); if (on.length) L.push(`Ajustements de calories actifs : ${on.map(a => `« ${a.text} » depuis le ${a.d}`).join(" ; ")}.`);
   for (const g of (PLAN.tracking.goals || []).filter(g => g.date >= t)) L.push(`Objectifs au ${longDate(g.date).toLowerCase()} : ${g.items.map(i => { if (i.ref && i.ref > t) return `${i.label} → à suivre (référence le ${longDate(i.ref).toLowerCase()})`; const st = goalStatus(i); return `${i.label} → ${st.ok ? "atteint" : st.txt || "à suivre"}`; }).join(" ; ")}.`);
-  const calls = coachCalls().slice(1).map(c => strip(c.t)); // [0] : la décision de la semaine, déjà au-dessus if (calls.length) L.push(`Alertes de l'app : ${calls.join(" ")}`);
+  const calls = coachCalls().slice(1).map(c => strip(c.t)); // [0] : la décision de la semaine, déjà au-dessus
+  if (calls.length) L.push(`Alertes de l'app : ${calls.join(" ")}`);
   const stal = [...new Set(progDays().flatMap(p => p.exercises.map(e => e.name)))].filter(stalled); if (stal.length) L.push(`Stagnation sur 4 séances : ${stal.join(", ")}.`);
   if (PLAN.nutrition.cheat) L.push(`Écarts cette semaine : ${weekCheats(t)}/${PLAN.nutrition.cheat.perWeek}.`);
   const st = streak(); L.push(`Série : ${plural(st.n, "jour validé", "jours validés")} d'affilée (record ${st.best}). Score du jour : ${dayScore(t).total}/100.`);
@@ -1940,12 +1952,12 @@ const COACH_RUN = {
     if (x.items.length > 40) throw tErr("40 éléments maximum par appel.");
     const seen = new Set();
     const rows = x.items.map(i => {
-      const k = vDay(i.day), pm = i.plan_meal_id ? dayPlan(k).meals.find(m => m.id === i.plan_meal_id) : null;
+      const k = vDay(i.day), pm = i.plan_meal_id ? (k === today() ? liveMeals(k) : dayPlan(k)).meals.find(m => m.id === i.plan_meal_id) : null;
       if (i.plan_meal_id && !pm) throw tErr(`plan_meal_id inconnu : ${i.plan_meal_id}`);
       // Repas du plan mangé tel quel : mêmes valeurs que le bouton « Mangé », au gramme près (c'est sur elles que l'app mesure ta maintenance).
       if (i.as_planned) { if (!pm) throw tErr("as_planned demande un plan_meal_id.");
         const dup = peek(k).meals.find(m => m.planId === pm.id); if (dup || seen.has(k + pm.id)) throw tErr(`[${pm.id}] ${pm.slot} est déjà noté le ${k}${dup ? ` ([${dup.id}] ${dup.name})` : ""} : rien n'a été noté dans cet appel. Ne le renote pas ; s'il l'a vraiment mangé deux fois, note les aliments un par un sans as_planned.`);
-        seen.add(k + pm.id); return { k, m: { id: uid(), name: `${pm.slot} (plan)`, kcal: pm.kcal, prot: pm.p, carbs: pm.c, fat: pm.f, time: vHM(i.time, pm.time), planId: pm.id, src: "coach" } }; }
+        seen.add(k + pm.id); return { k, m: { id: uid(), name: `${pm.slot} (plan)`, kcal: pm.kcal, prot: pm.p, carbs: pm.c, fat: pm.f, time: vHM(i.time, pm.time), planId: pm.id, src: "coach", ...(pm.live ? { adj: pm.live.map(chgTxt).join(", ") } : {}) } }; }
       const c = i.cheat ? PLAN.nutrition.cheat : null; if (i.cheat && !c) throw tErr("Son plan ne prévoit pas d'écart.");
       const name = String(i.name || c?.label || "").trim().slice(0, 80); if (!name) throw tErr("name vide.");
       if (!c && !given(i.kcal)) throw tErr(`kcal manquant pour « ${name} ».`);
@@ -2307,11 +2319,11 @@ const chatLiveHTML = () => chatLive ? chatFmt(chatLive) : `<span class="typing">
 function chatPaint(id) { const el = document.getElementById("cb-" + id); if (el) { el.innerHTML = chatLiveHTML(); chatScroll(); } }
 function chatScroll(force) { if (tab !== "coach") return; if (force || chatStick) requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight)); }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, recOn = false, srOff = (() => { try { return localStorage.getItem("coach.sroff") === "1"; } catch (e) { return false; } })();
+let rec = null, recOn = false, srOff = (() => { try { return localStorage.getItem("coach.sroff") === today(); } catch (e) { return false; } })();
 function viewCoach() {
   if (!Host.sample?.api) return header("Coach", "Ton coach") + (Host.kind === "claude" ? `<button class="cta soft" data-act="askCoachOld">${I.spark} Demander au coach</button>` : aiCard() + `<div style="height:12px"></div>` + note("info", "Avec ta clé, le coach garde toute la conversation, se souvient de toi et remplit l'app quand tu lui racontes ta journée."));
   const c = aiCost(), V = CH.view; let lastDay = "";
-  const thread = V.map(m => { const dk = keyOf(new Date(m.t - DAY_START * 36e5)), sep = dk !== lastDay ? `<div class="dsep">${dk === today() ? "Aujourd'hui" : longDate(dk)}</div>` : ""; lastDay = dk; return sep + chatBubble(m); }).join("");
+  const thread = V.map(m => { const dk = appKey(m.t), sep = dk !== lastDay ? `<div class="dsep">${dk === today() ? "Aujourd'hui" : longDate(dk)}</div>` : ""; lastDay = dk; return sep + chatBubble(m); }).join("");
   const intro = `<div class="card"><div class="lbl">${AI_NAME} · effort moyen</div><p style="margin:8px 0 0;line-height:1.45">Raconte-lui ta journée comme tu parles, au clavier ou au micro : « ce matin 60 g d'avoine à 9 h, marché 40 min, séance dos, rowing 3 × 10 à 60 kg… ». <b>Il note tout dans l'app</b>, te pose les questions qui manquent, et suit la conversation d'un message à l'autre.</p></div>
     <div class="quick" style="flex-wrap:wrap;margin:0 0 12px;padding:0">${["Qu'est-ce qu'il me reste à manger aujourd'hui ?", "Bilan de ma semaine", "Je suis fatigué, j'adapte quoi ?"].map(q => `<button class="pill" data-act="chatQuick" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
   const usd = v => v.toLocaleString("fr-FR", { style: "currency", currency: "USD", maximumFractionDigits: v < 10 ? 2 : 0 }), now = new Date(Date.now() - DAY_START * 36e5), dom = now.getDate(), dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -2345,13 +2357,13 @@ function micStop(keep) { if (!rec) return; if (!keep) { rec.onresult = null; rec
   try { !keep && rec.abort ? rec.abort() : rec.stop(); } catch (e) { recOn = false; composerSync(); } }
 function micToggle() {
   if (recOn) { micStop(true); return; }
-  const off = msg => { srOff = true; recOn = false; try { localStorage.setItem("coach.sroff", "1"); } catch (e) {} composerSync(); toast(msg); };
+  const off = msg => { srOff = true; recOn = false; try { localStorage.setItem("coach.sroff", today()); } catch (e) {} composerSync(); toast(msg); };
   try {
     rec = new SR(); rec.lang = "fr-FR"; rec.continuous = true; rec.interimResults = true;
     const box = document.getElementById("chatIn"), base = box && box.value.trim() ? box.value.trim() + " " : ""; let fin = "";
     rec.onresult = e => { const f = []; let mid = ""; for (let i = 0; i < e.results.length; i++) { const r = e.results[i], s = r[0].transcript.trim(); if (!s) continue; if (r.isFinal) f.push(s); else mid += (mid ? " " : "") + s; }
       fin = f.join(" "); const b = document.getElementById("chatIn"); if (b) { b.value = base + fin + (mid ? (fin ? " " : "") + mid : ""); b.style.height = "auto"; b.style.height = Math.min(160, b.scrollHeight) + "px"; } };
-    // Refus du micro : on cache le bouton pour de bon. Coupure passagère (appel, réseau) : un simple message.
+    // Refus du micro : on cache le bouton jusqu'au lendemain (un refus par erreur ne le supprime pas pour de bon). Coupure passagère (appel, réseau) : un simple message.
     rec.onerror = e => { if (/not-allowed|service-not-allowed/.test(e.error)) off("Dictée indisponible ici : touche le micro du clavier iPhone."); else if (/audio-capture|network/.test(e.error)) toast("Dictée coupée. Réessaie, ou touche le micro du clavier iPhone."); };
     rec.onend = () => { recOn = false; composerSync(); const b = document.getElementById("chatIn"); if (b && (base + fin).trim()) b.value = (base + fin).trim(); };
     rec.start(); recOn = true; composerSync();
@@ -2774,7 +2786,7 @@ function pushPlan(now = Date.now()) {
     // La séance : 30 min avant ton heure (du jour, habituelle, ou apprise de tes séances).
     if (train && tt) {
       const title = `${pd.name} dans 30 min`, R = mode.m === "normal" ? recFields(k, true, pd, "seance") : {};
-      const b = (R.now?.b ? R.now.b + "\n" : "") + `Début ${hmTxt(tt.t)} · ${durMin(pd)} min · séance ${MODEW[mode.m]}${mode.m !== "normal" && mode.why ? ` (${mode.why})` : ""}.`;
+      const b = (R.now?.b ? R.now.b + "\n" : "") + `Début ${hmTxt(tt.t)} · ${durMin(pd)} min${mode.m !== "normal" ? ` · séance ${MODEW[mode.m]}${mode.why ? ` (${mode.why})` : ""}` : ""}.`;
       add("seance", k, atOf(k, tt.t) - 30 * 60e3, { t: R.now?.t || title, b, ...(R.g ? { g: 1, rt: R.rt, rb: R.rb, base: R.base } : {}), ...alt("Ta séance dans 30 min", `${depTxt(k, dep)} : ouvre Coach pour voir laquelle faire.`) }, 1800, "high", "./?v=gym");
     }
     // Le soir : 30 min avant le coucher, ce qu'il reste à noter.
@@ -2846,7 +2858,7 @@ async function pushSync(force, keep) {
       Object.assign(P, { h, at: Date.now(), n: jobs.length, next: list[0] ? { at: list[0].at, t: list[0].p.t } : null, last: isObj(r.j.last) ? r.j.last : null, err: "" }); pset(P);
       return P;
     } catch (e) { return pushErr(null, e?.name === "NotAllowedError" ? "perm" : "net"); }
-  })().finally(() => { pushBusy = null; notifPaint(); if (pushAgain) { pushAgain = false; pushLater(1500); } });
+  })().finally(() => { pushBusy = null; notifPaint(); if (pushAgain) { pushAgain = false; pushLater(1500); } else if (document.hidden) swApply(true); }); // mise à jour en attente : appliquée une fois le planning parti
   return pushBusy;
 }
 // Activer : la demande d'autorisation part pendant ton geste (iOS l'exige), le reste suit.
@@ -2884,9 +2896,9 @@ function notifCard() {
   if (!pushCan()) return `<div class="card tight" id="notifCard">${head("Pas disponibles ici", installed() ? "Il faut iOS 16.4 ou plus récent : Réglages de l'iPhone › Général › Mise à jour logicielle." : "Elles marchent seulement dans l'app installée : Safari › Partager › « Sur l'écran d'accueil », puis ouvre Coach depuis son icône.")}</div>`;
   if (perm === "denied") return `<div class="card tight" id="notifCard">${head("Refusées sur cet iPhone", "Pour les rouvrir : Réglages de l'iPhone › Notifications › Coach › Autoriser les notifications. Puis reviens ici.")}</div>`;
   const busy = pushUI || pushBusy ? '<span class="spin"></span>' : "";
-  if (!P.on || perm !== "granted" || !P.id) {
+  if (!P.on || perm !== "granted" || !P.id || P.need === "code") {
     const code = P.need === "code" ? `<div class="sm" style="margin-top:10px">Un autre appareil reçoit déjà les notifications de Coach. Ton code de 5 mots les fait arriver ici à la place.</div>
-      <div class="say" style="margin-top:8px"><input id="nCodeIn" placeholder="Ton code en 5 mots" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Code"><button class="send" data-act="notifCode" aria-label="Valider le code">${busy || I.send}</button></div>` : "";
+      <div class="say" style="margin-top:8px"><input id="nCodeIn" placeholder="Ton code en 5 mots" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Code"><button class="send" data-act="notifCode" aria-label="Valider le code">${busy || I.send}</button></div>` : "";
     const err = P.err && !["taken", "proof"].includes(P.err) ? `<div style="height:10px"></div>${note("warn", notifErr(P.err))}` : "";
     return `<div class="card tight" id="notifCard">${head("Le coach te prévient", "Au bon moment, sans ouvrir l'app : ta journée le matin, chaque repas avec ses quantités, ta séance (prudente si ta récup est basse), et le soir ce qu'il reste à noter.")}
       ${err}${code}${P.need === "code" ? "" : `<button class="cta acc sm" style="margin-top:12px" data-act="notifOn">${busy || I.bell || ""} Activer les notifications</button>`}
@@ -2894,28 +2906,54 @@ function notifCard() {
   }
   const off = new Set(nOff()), list = pushPlan() || [], nx = list[0];
   const rows = NKIND.map(([k, l, d]) => `<button class="check ${off.has(k) ? "" : "on"}" data-act="notifKind" data-k="${k}" aria-pressed="${!off.has(k)}"><span class="box">${I.check}</span><span class="grow"><span class="b">${l}</span><span class="xs mut" style="display:block;margin-top:2px">${d}</span></span></button>`).join("");
-  const lt = learnedTrain(), gb = garBed(addDays(today(), -1));
   const prev = list.slice(0, 5).map(n => { const d = new Date(n.at); return `<div class="tlr"><span class="tm">${hmTxt(pad(d.getHours()) + ":" + pad(d.getMinutes()))}</span><span class="grow">${esc(n.p.t)}</span><span class="xs mut">${esc(relDay(today(), appKey(n.at)))}</span></div>`; }).join("");
   const bad = P.last && !(P.last.status >= 200 && P.last.status < 300) ? `Dernier envoi refusé par Apple (${esc(P.last.status)}${P.last.reason ? " " + esc(P.last.reason) : ""}).` : "";
   return `<div class="card tight" id="notifCard">${head(busy ? `Mise à jour… ${busy}` : "Activées", nx ? `Prochaine : <b>${esc(nx.p.t)}</b>, ${whenTxt(nx.at)}. ${plural(list.length, "prévue", "prévues")} sur 4 jours.` : "Rien de prévu dans les 4 prochains jours.")}
     ${P.err ? `<div style="height:10px"></div>${note("warn", notifErr(P.err))}` : bad ? `<div style="height:10px"></div>${note("warn", bad)}` : ""}
     <div style="margin-top:6px">${rows}</div>
-    <div class="list" style="margin:10px 0 0"><label class="field"><span class="sm">Séance d'habitude</span><input type="time" id="nTrain" value="${esc(S.prefs.train || "")}" aria-label="Heure de séance habituelle"></label><label class="field" style="border-bottom:0"><span class="sm">Coucher</span><input type="time" id="nBed" value="${esc(S.prefs.bed || "")}" aria-label="Heure de coucher"></label></div>
-    <div class="xs mut" style="margin-top:6px">Vide : séance ${lt ? `vers ${hmTxt(lt)}, d'après tes séances` : "sans rappel tant que l'heure est inconnue"} ; coucher ${gb ? `vers ${hmTxt(gb.avg)}, d'après ta montre` : "inconnu : rappel du soir 2 h après le dîner"}. Une heure dite au coach pour un jour passe avant.</div>
+    <div class="list" style="margin:10px 0 0">${tRow("train", S.prefs.train ? "Fixée par toi" : "Auto : " + tAuto("train"))}${tRow("bed", S.prefs.bed ? "Fixé par toi" : "Auto : " + tAuto("bed"), true)}</div>
+    <div class="xs mut" style="margin-top:6px">Vide, l'app prend l'heure auto. × retire une heure fixée. Aucun rappel voulu : décoche « La séance » ou « Le soir » ci-dessus. Une heure dite au coach pour un jour précis passe avant.</div>
     ${prev ? `<div class="lbl" style="margin:14px 0 2px">À venir</div><div class="tl2" style="margin-top:4px;border-top:0">${prev}</div>` : ""}
     <div class="row" style="gap:8px;margin-top:12px"><button class="cta soft sm" data-act="notifTest">Envoyer un test</button><button class="cta soft sm" data-act="notifOff">Couper</button></div>
     <div class="xs mut" style="margin-top:8px">Chiffrées sur ce téléphone : ton relais privé les envoie à l'heure sans pouvoir les lire. Si l'app reste fermée, le planning des 4 jours part quand même ; ce que tu notes le met à jour.</div></div>`;
 }
+// Heures habituelles (séance, coucher). Sur iPhone, toucher un champ d'heure vide y met tout de suite l'heure actuelle,
+// et « Réinitialiser » le vide. Le champ est rempli après affichage (notifFill), jamais par l'attribut value ; l'heure est
+// retenue à chaque changement et montrée (agenda, carte, message) quand le sélecteur se ferme. × la retire en un geste.
+const T_ID = { train: "nTrain", bed: "nBed" }, T_F = { nTrain: "train", nBed: "bed" };
+const T_LBL = { train: ["Séance d'habitude", "Heure de séance habituelle", "Retirer l'heure de séance"], bed: ["Coucher", "Heure de coucher", "Retirer l'heure de coucher"] };
+// Ce que l'app prend sans heure fixée : le même texte sur la carte et dans le message de retrait.
+const tAuto = f => { if (f === "train") { const lt = learnedTrain(); return lt ? `vers ${hmTxt(lt)}, d'après tes séances` : "inconnue, pas de rappel"; }
+  const gb = garBed(addDays(today(), -1)); return gb ? `vers ${hmTxt(gb.avg)}, d'après ta montre` : "2 h après ton dernier repas"; };
+const tRow = (f, sub, last) => { const [l, al, dl] = T_LBL[f];
+  return `<div class="field"${last ? ' style="border-bottom:0"' : ""}><span class="sm">${l}<span class="xs mut" style="display:block;margin-top:2px">${esc(sub)}</span></span><span class="row" style="gap:6px;flex:none"><input type="time" id="${T_ID[f]}" aria-label="${al}" style="width:112px">${S.prefs[f] ? `<button class="round sm" data-act="notifPrefDel" data-f="${f}" aria-label="${dl}">×</button>` : ""}</span></div>`; };
+function notifFill() { for (const f in T_ID) { const el = document.getElementById(T_ID[f]); if (el && document.activeElement !== el) el.value = S.prefs[f] || ""; } }
+// Écrit l'heure (vide : la retire). Renvoie true si elle a changé.
+function prefTime(f, v) { if (!T_ID[f] || typeof v !== "string" || (v && !/^\d{2}:\d{2}$/.test(v)) || v === (S.prefs[f] || "")) return false; if (v) S.prefs[f] = v; else delete S.prefs[f]; save(); return true; }
+// Montre le résultat d'un choix terminé, par rapport à l'heure d'avant : agenda, carte, message ; une heure retirée est dite au coach.
+function prefShown(f, was) { const v = S.prefs[f] || ""; if (v === was) { notifPaint(); return false; }
+  if (!v) { (CH.undone ||= []).push(f === "train" ? "heure de séance habituelle oubliée" : "heure de coucher oubliée"); chatSave(); }
+  render(); notifPaint(); toast(v ? `${T_LBL[f][0]} à ${hmTxt(v)} : ta journée et tes rappels suivent.` : `${f === "train" ? "Heure de séance retirée" : "Heure de coucher retirée"}. Auto : ${tAuto(f)}.`);
+  return true; }
+let tWas = null, tGen = 0; // l'heure quand le sélecteur s'ouvre ; tGen annule une fermeture en attente (× touché pendant le choix)
+// iPhone : toucher un champ d'heure vide y met l'heure qu'il est (avec un « change »). Tant que la roue n'a pas tourné, ce n'est pas un choix : rien n'est retenu.
+const nearNow = v => { const d = Math.abs(hm(v) - hm(nowHM())); return Math.min(d, 1440 - d) <= 1; };
+function tFill(el) { const w = tWas; if (!w || w.f !== T_F[el.id] || w.v) return false;
+  if (w.fill == null && !w.moved && el.value && nearNow(el.value)) w.fill = el.value; else if (el.value !== w.fill) w.moved = true;
+  return !w.moved && el.value === w.fill; }
 const notifErr = e => ({ net: "Pas de réseau, ou le relais ne répond pas : le planning repart tout seul à la prochaine ouverture.", server: "Le relais a refusé le planning. Nouvel essai à la prochaine ouverture.",
   perm: "iOS n'a pas donné l'autorisation. Touche encore « Activer » ; sinon : Réglages de l'iPhone › Notifications › Coach.", denied: "Notifications refusées : Réglages de l'iPhone › Notifications › Coach › Autoriser.",
   taken: "Un autre appareil reçoit les notifications. Entre ton code de 5 mots pour les recevoir ici.", proof: "Code incorrect." }[e] || "Notifications : erreur inconnue, nouvel essai à la prochaine ouverture.");
 function notifPaint() {
   const el = document.getElementById("notifCard"); if (!el) return;
   const ae = document.activeElement; if (ae && el.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
-  const tp = document.createElement("template"); tp.innerHTML = notifCard().trim(); const n = tp.content.firstElementChild; if (n) el.replaceWith(n);
+  const tp = document.createElement("template"); tp.innerHTML = notifCard().trim(); const n = tp.content.firstElementChild; if (n) el.replaceWith(n); notifFill();
 }
 pushHook = () => pushLater();
 
+// Le jour d'une fiche ouverte (repas) : celui affiché à son ouverture, même si 4 h est passé entre-temps.
+const sheetDay = k => typeof k === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k) && k <= today() ? k : cur();
+let bigKcal = 0; // plus de 2 500 kcal pour un repas : un 2e appui confirme (faute de frappe ?)
 const A = {
   notifOn: () => { if (pushUI) return; if (!pushCan()) { notifPaint(); return; } let perm; try { perm = Notification.requestPermission(); } catch (e) { perm = Promise.resolve(pushPerm()); } pushStart(perm); },
   notifCode: () => { const code = val("nCodeIn"); if (!code.trim() || pushUI) return; const perm = pushPerm() === "granted" ? "granted" : Notification.requestPermission(); pushUI = "code"; notifPaint();
@@ -3046,7 +3084,8 @@ const A = {
   unskip: d => { const k = cur(); act("Repas remis dans ta journée", () => ovSet(k, o => { if (o.skip) o.skip = o.skip.filter(i => i !== d.id); })); },
   notClaim: d => { const x = day().meals.find(y => y.id === d.id); if (x) act("Compté en plus du plan", () => { x.extra = true; }); },
   adaptSheet: () => adaptSheet(),
-  setTime: () => { const v = val("adT"); if (!/^\d{2}:\d{2}$/.test(v)) { toast("Choisis une heure."); return; } closeSheet(); act(`Séance à ${hmTxt(v)} : ta journée est recalée`, () => ovSet(today(), o => { o.time = v; })); },
+  setTime: () => { const v = val("adT"); if (!v && S.ov[today()]?.time) { A.clearTime(); return; } if (!/^\d{2}:\d{2}$/.test(v)) { toast("Choisis une heure."); return; } closeSheet(); act(`Séance à ${hmTxt(v)} : ta journée est recalée`, () => ovSet(today(), o => { o.time = v; })); },
+  clearTime: () => { const back = dayTimeBack(); closeSheet(); act(`Heure du jour retirée : ${back}.`, () => ovSet(today(), o => { o.time = null; })); },
   setMode: d => { if (!MODEW[d.m]) return; closeSheet(); act(`Séance ${MODEW[d.m]}`, () => ovSet(today(), o => { o.mode = d.m; o.modeWhy = null; })); },
   dayOff: d => { const k = today(); if (peek(k).workout || S.active) { toast("Séance déjà faite ou en cours aujourd'hui."); return; } closeSheet();
     act(null, () => ovSet(k, o => { o.off = OFFW[d.r] ? d.r : "repos"; o.session = null; o.time = null; o.mode = null; })); const nx = agenda(k).next; toast(nx ? `Repos noté. ${nx.pd.name} passe à ${dayName(nx.k)}.` : "Repos noté.", true); },
@@ -3056,16 +3095,17 @@ const A = {
   noMakeup: () => act("OK : tu restes au plan", () => ovSet(today(), o => { o.nomake = true; })),
   swapMeal: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id), sw = PLAN.nutrition.swaps.filter(s => s.meals.includes(d.id));
     sheet(`<h3>Remplacer · ${esc(x.slot)}</h3><p class="sm mut" style="margin:-6px 2px 12px">Les équivalences de ton plan : mêmes calories, mêmes protéines.</p>${sw.map((s, si) => `<div class="card tight"><div class="lbl">${esc(s.from)}</div>${s.to.map((t, ti) => `<button class="check" data-act="doSwap" data-id="${d.id}" data-s="${si}" data-t="${ti}"><span class="box">${I.check}</span><span class="grow b">${esc(t)}</span></button>`).join("")}</div>`).join("")}`); },
-  doSwap: d => { const x = dayPlan(cur()).meals.find(y => y.id === d.id), s = PLAN.nutrition.swaps.filter(q => q.meals.includes(d.id))[+d.s], to = s.to[+d.t], mac = s.macros || { kcal: x.kcal, p: x.p, c: x.c, f: x.f };
-    closeSheet(); act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} : ${to}`, swap: s.macros ? to : x.items.replace(new RegExp(escRe(s.from), "i"), to), kcal: mac.kcal, prot: mac.p, carbs: mac.c, fat: mac.f, time: mealTime(x.time), planId: x.id })); },
+  doSwap: d => { const k = cur(), x = (k === today() ? liveMeals(k) : dayPlan(k)).meals.find(y => y.id === d.id), s = PLAN.nutrition.swaps.filter(q => q.meals.includes(d.id))[+d.s], to = s.to[+d.t], mac = s.macros || { kcal: x.kcal, p: x.p, c: x.c, f: x.f };
+    closeSheet(); act(`${x.slot} noté ✓`, () => day().meals.push({ id: uid(), name: `${x.slot} : ${to}`, swap: s.macros ? to : x.items.replace(new RegExp(escRe(s.from), "i"), to), kcal: mac.kcal, prot: mac.p, carbs: mac.c, fat: mac.f, time: mealTime(x.time), planId: x.id, ...(x.live && !s.macros ? { adj: x.live.map(chgTxt).join(", ") } : {}) })); },
   cheat: d => { const c = PLAN.nutrition.cheat, n = weekCheats(cur());
     sheet(`<h3>${esc(c.label)} à la place du dîner</h3>${note(n >= c.perWeek ? "warn" : "info", n >= c.perWeek ? `Déjà ${n} cette semaine : c'est la limite (${c.perWeek}).` : `${n}/${c.perWeek} cette semaine. À la place du dîner, jamais en plus, et sans sauter le repas d'avant.`)}<div style="height:12px"></div><button class="cta acc sm" data-act="doCheat" data-id="${d.id}">Noter (~${int(c.kcal)} kcal)</button>`); },
   doCheat: d => { const c = PLAN.nutrition.cheat; closeSheet(); act(`${c.label} noté`, () => day().meals.push({ id: uid(), name: c.label, kcal: c.kcal, prot: c.p, carbs: c.c, fat: c.f, time: mealTime(dayPlan(cur()).meals.find(y => y.id === d.id)?.time), planId: d.id, kind: "cheat", ecart: true })); },
   editMeal: d => { const m = day().meals.find(x => x.id === d.id); if (m) mealSheet(m, false); },
   manualMeal: () => mealSheet({}, true),
-  saveMeal: d => { const m = { name: val("eName").trim() || "Repas", kcal: num("eKcal") || 0, prot: num("eProt") || 0, carbs: num("eCarbs") || 0, fat: num("eFat") || 0, time: val("eTime") || (past() ? pastTime() : nowHM()), ecart: !!document.getElementById("eEcart")?.checked };
-    closeSheet(); act(d.id ? "Modifié" : "Ajouté", () => { const x = day().meals.find(y => y.id === d.id); if (x) Object.assign(x, m, x.name !== m.name ? { food: norm(m.name) } : {}); else day().meals.push({ id: uid(), ...m, food: norm(m.name) }); }); },
-  delMeal: d => { closeSheet(); act("Supprimé", () => { const x = day(); x.meals = x.meals.filter(m => m.id !== d.id); }); },
+  saveMeal: d => { const k = sheetDay(d.k), m = { name: val("eName").trim() || "Repas", kcal: num("eKcal") || 0, prot: num("eProt") || 0, carbs: num("eCarbs") || 0, fat: num("eFat") || 0, time: val("eTime") || (past() ? pastTime() : nowHM()), ecart: !!document.getElementById("eEcart")?.checked };
+    if (m.kcal > 2500 && bigKcal !== m.kcal) { bigKcal = m.kcal; toast(`${int(m.kcal)} kcal pour un seul repas ? Touche encore « Enregistrer » pour confirmer.`); return; } bigKcal = 0;
+    closeSheet(); act(d.id ? "Modifié" : "Ajouté", () => { const x = day(k).meals.find(y => y.id === d.id); if (x) Object.assign(x, m, x.name !== m.name ? { food: norm(m.name) } : {}); else day(k).meals.push({ id: uid(), ...m, food: norm(m.name) }); }); },
+  delMeal: d => { const k = sheetDay(d.k); closeSheet(); act("Supprimé", () => { const x = day(k); x.meals = x.meals.filter(m => m.id !== d.id); }); },
   applyAdj: () => { const D = decide(); if (D.verdict !== "adjust") return; closeSheet(); act(D.action.type === "remove" ? "Retour au plan de base" : "Plan ajusté pour la semaine", () => applyDecision(D)); },
   rmAdj: d => act("Ajustement retiré", () => { const x = S.adjust.find(y => y.id === d.id); if (!x) return; if (!x.d || x.d >= today()) S.adjust = S.adjust.filter(y => y !== x); else x.end = today(); }), // les jours passés gardent leur plan
   unlock: async () => { const code = val("codeIn"); if (!code.trim() || busy) return; busy = true; render(); restore("codeIn", code);
@@ -3116,7 +3156,8 @@ const A = {
   chatMic: () => micToggle(),
   coachMem: () => memSheet(),
   memDel: d => { const i = MEM.findIndex(m => m.id === d.id); if (i < 0) return; const [m] = MEM.splice(i, 1); memSave(); (CH.undone ||= []).push(`fait effacé de ta mémoire : « ${m.text} »`); chatSave(); memSheet(); render(); },
-  prefDel: d => { if (!S.prefs[d.f]) return; delete S.prefs[d.f]; (CH.undone ||= []).push(d.f === "train" ? "heure de séance habituelle oubliée" : "heure de coucher oubliée"); save(); chatSave(); memSheet(); render(); },
+  prefDel: d => { const was = S.prefs[d.f] || ""; if (prefTime(d.f, "")) { prefShown(d.f, was); memSheet(); } },
+  notifPrefDel: d => { const was = S.prefs[d.f] || "", el = document.getElementById(T_ID[d.f]); tGen++; tWas = null; if (el) el.value = ""; prefTime(d.f, ""); prefShown(d.f, was); },
   consDel: d => { const c = S.cons.find(x => x.id === d.id); if (!c) return; S.cons = S.cons.filter(x => x !== c); (CH.undone ||= []).push(`contrainte levée : « ${c.text} »`); save(); chatSave(); memSheet(); render(); toast("Ces exercices reviennent dans tes séances."); },
   stopDeload: () => { closeSheet(); act("Fin de la semaine allégée", () => { archive("deloads", S.deload, addDays(today(), -1)); S.deload = null; }); },
   chatClear: () => sheet(`<h3>Effacer la conversation ?</h3><p class="sm mut" style="margin:-6px 2px 14px">Les messages disparaissent. Tout ce qui est noté dans l'app reste, et ce qu'il retient aussi.</p><button class="cta acc sm" data-act="doChatClear">Effacer</button><div style="height:8px"></div><button class="cta soft sm" data-act="closeSheet">Garder</button>`),
@@ -3222,11 +3263,14 @@ document.addEventListener("change", e => {
   if (el.dataset?.change === "cmpA" || el.dataset?.change === "cmpB") { S.ui[el.dataset.change === "cmpA" ? "ca" : "cb"] = el.value; save(); cmpSheet(); }
   if (el.id === "photoIn" && el.files?.[0]) addPhoto(el.files[0]);
   if (el.id === "dayIn" && el.value) setDay(el.value);
-  if (el.id === "nTrain" || el.id === "nBed") { const f = el.id === "nTrain" ? "train" : "bed", v = el.value; if (v && !/^\d{2}:\d{2}$/.test(v)) return; if (v === (S.prefs[f] || "")) return;
-    if (v) S.prefs[f] = v; else delete S.prefs[f]; save(); render(); el.blur(); notifPaint(); toast(v ? `${f === "train" ? "Séance d'habitude" : "Coucher"} à ${hmTxt(v)} : ton agenda et tes rappels suivent.` : f === "train" ? "Heure de séance habituelle oubliée." : "Heure de coucher oubliée."); }
+  if (T_F[el.id] && !tFill(el)) prefTime(T_F[el.id], el.value); // le sélecteur reste ouvert : le résultat est montré à sa fermeture
   if (el.id === "imp" && el.files?.[0]) { if (chatBusy) { toast("Attends la fin de la réponse du coach."); el.value = ""; return; } const f = el.files[0], r = new FileReader(); el.value = ""; // le même fichier peut être rechoisi
     r.onload = () => { let x; try { x = JSON.parse(r.result); } catch (e) {} if (!isObj(x) || !isObj(x.days)) { toast("Fichier invalide : ce n'est pas une sauvegarde de Coach."); return; } restoreSheet(x); }; r.readAsText(f); }
 });
+document.addEventListener("focusin", e => { const f = T_F[e.target.id]; if (f) tWas = { f, v: S.prefs[f] || "", fill: null, moved: false }; });
+document.addEventListener("focusout", e => { const el = e.target, f = T_F[el.id]; if (!f) return; const w = tWas?.f === f ? tWas : null, was = w ? w.v : S.prefs[f] || "", g = tGen; tWas = null;
+  if (w && !w.v && w.fill != null && !w.moved && el.value === w.fill) el.value = ""; // seulement ouvert puis refermé : l'heure mise par l'iPhone n'est pas gardée
+  setTimeout(() => { if (g !== tGen) return; prefTime(f, el.value); prefShown(f, was); notifFill(); }, 0); }); // après le focus suivant : un champ en cours n'est jamais repeint
 document.addEventListener("keydown", e => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   if (e.target.id === "mealText") { e.preventDefault(); submitMeal(); }
@@ -3250,7 +3294,8 @@ let hiddenAt = 0;
 // (au départ de l'app, ou à l'ouverture avant le premier toucher). Les données sont déjà enregistrées.
 let swNew = false, touched = false;
 document.addEventListener("pointerdown", () => { touched = true; }, { capture: true, once: true });
-const swSafe = () => !chatBusy && !busy && !recOn && !dictating && !document.getElementById("sheet").classList.contains("show")
+document.addEventListener("touchstart", () => {}, { passive: true }); // sans lui, iPhone ne montre pas l'effet d'appui des boutons (:active)
+const swSafe = () => !chatBusy && !busy && !recOn && !dictating && !pushT && !pushBusy && !document.getElementById("sheet").classList.contains("show")
   && ![...document.querySelectorAll("#chatIn, #app textarea, #app input[type=text], #app input:not([type])")].some(x => x.value.trim());
 function swApply(force) {
   if (!swNew || !swSafe() || (!force && touched)) return;
@@ -3285,7 +3330,16 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
   // Photos supprimées ou remplacées : l'image part seulement maintenant, « Annuler » a donc toujours pu la retrouver.
   if (photosOK && S.ui.trash?.length) { const keep = new Set(S.photos.map(p => p.id)); for (const id of S.ui.trash) if (!keep.has(id)) PDB.del(id).catch(() => {}); S.ui.trash = []; save(); }
   try { if (installed()) navigator.storage?.persist?.().catch(() => {}); } catch (e) {} // demande à iOS de ne jamais purger les données de l'app
+  // Une fois : en v14, toucher un champ d'heure vide sur iPhone y mettait l'heure du moment, sans moyen de l'enlever.
+  // Une séance d'habitude en pleine nuit (avant 4 h, l'app ne l'apprendrait jamais) ou à la même minute que le coucher vient de là.
+  let fix15 = 0;
+  if (!S.ui.fix15) { const p = S.prefs, same = !!p.train && p.train === p.bed, gone = [];
+    if (p.train && (same || +p.train.slice(0, 2) < DAY_START)) { delete p.train; gone.push("heure de séance habituelle oubliée"); }
+    if (p.bed && same) { delete p.bed; gone.push("heure de coucher oubliée"); }
+    if (gone.length) { (CH.undone ||= []).push(...gone); chatSave(); fix15 = gone.length; }
+    S.ui.fix15 = 1; save(); }
   render();
+  if (fix15) toast(fix15 > 1 ? "Heures de séance et de coucher mises par erreur : retirées, l'app reprend l'auto." : "Heure de séance mise par erreur en pleine nuit : retirée, l'app reprend l'auto.", false, 6000);
   checkpointPopup();
   claudeBoot();
   garSync();
