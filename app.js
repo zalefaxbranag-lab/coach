@@ -86,9 +86,9 @@ const peek = k => S.days[k] || blankDay();
 /* ================= Hôte : téléphone seul ou dans Claude ================= */
 const Host = { kind: "local", col: null, ready: false, sample: null, dict: null, written: {}, busy: {}, again: false, note: "" };
 function coreDoc() { const { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, refeeds, deloads, lvlSeen, ov, prefs, cons } = S; return { v, weights, waist, next, active, rest, adjust, lastSummary, ui, photos, badges, seen, deload, refeed, refeeds, deloads, lvlSeen, ov, prefs, cons }; }
-let flushT;
+let flushT, pushHook = null; // pushHook : refait le planning des notifications après chaque changement
 // Mémoire du téléphone pleine : on libère d'abord la place prise par la conversation du coach (tes données passent avant).
-function save() { memo = null; const j = JSON.stringify(S); if (!LS.set(KEY, j)) { try { CH.seg = null; CH.view = CH.view.slice(-40); jset(CHATK, CH); } catch (e) {} if (!LS.set(KEY, j)) { LS.full = true; LS.warn(); } } if (LS.full && LS.get(KEY) === j) LS.full = false; if (Host.ready && Host.col) { clearTimeout(flushT); flushT = setTimeout(flush, 600); } }
+function save() { memo = null; const j = JSON.stringify(S); if (!LS.set(KEY, j)) { try { CH.seg = null; CH.view = CH.view.slice(-40); jset(CHATK, CH); } catch (e) {} if (!LS.set(KEY, j)) { LS.full = true; LS.warn(); } } if (LS.full && LS.get(KEY) === j) LS.full = false; pushHook?.(); if (Host.ready && Host.col) { clearTimeout(flushT); flushT = setTimeout(flush, 600); } }
 function flush() {
   const docs = { core: coreDoc() };
   for (const k in S.days) docs["d-" + k] = S.days[k];
@@ -1232,7 +1232,7 @@ function dayCard(k) {
   const L = liveMeals(k), st = mealSt(k), ag = agenda(k), d = peek(k), now = nowMin(), it = [];
   for (const m of L.meals) if (!st.done(m.id) && !st.skip.has(m.id) && tOrd(m.time) + 90 >= now) it.push({ t: tOrd(m.time), m });
   const w = ag.type === "train" && !d.workout && !S.active ? sessWin(k) : null; if (w && w.e > now) it.push({ t: w.s, w, pd: ag.pd });
-  const bed = S.prefs.bed ? { t: S.prefs.bed, src: "pref" } : garBed(addDays(k, -1)) ? { t: garBed(addDays(k, -1)).avg, src: "gar" } : null;
+  const bed = bedOf(k);
   if (bed && tOrd(bed.t) > now - 30) it.push({ t: tOrd(bed.t), bed });
   it.sort((a, b) => a.t - b.t);
   const missed = L.meals.filter(m => !st.done(m.id) && !st.skip.has(m.id) && tOrd(m.time) + 90 < now);
@@ -1498,6 +1498,7 @@ function settingsSheet() {
   sheet(`<h3>Réglages</h3>
   <div class="card tight"><div class="lbl">Programme</div><div class="b" style="margin-top:2px">${esc(PLAN.title || PLAN.program.name)}</div><div class="sm mut">${planSrc === "demo" ? "Démo. Déverrouille ton programme avec ton code." : planSrc === "file" ? "Servi en privé dans Claude." : "Déchiffré et gardé sur ce téléphone."}</div></div>
   <div class="card tight"><div class="lbl">Tes données</div><div class="sm" style="margin-top:4px">${Host.kind === "claude" ? (Host.ready ? "Sauvegardées en privé sur ton compte Claude et synchronisées entre tes appareils. Toi seul peux les lire." : "Gardées sur cet appareil. Synchronisation Claude en attente.") : `Gardées uniquement sur ce téléphone. Rien n'est envoyé sur GitHub ni ailleurs. ${S.ui.lastBackup ? `Dernière sauvegarde : ${S.ui.lastBackup === today() ? "aujourd'hui" : `il y a ${plural(diffDays(S.ui.lastBackup, today()), "jour")}`}.` : "<b>Jamais sauvegardées.</b>"} Les photos restent hors du fichier : « Mes photos » les met dans l'app Photos.${(() => { const n = [KEY, CHATK, MEMK].reduce((a, k) => a + (LS.get(k) || "").length, 0); return n > 1e6 ? ` Place occupée : ${fmt(round2(n / 1e6))} Mo sur 5 environ.` : ""; })()}`}</div></div>
+  ${notifCard()}
   ${Host.kind === "claude" ? `<div class="card tight"><div class="lbl">Coach IA</div><div class="sm" style="margin-top:4px">${Host.sample ? "Actif : Claude analyse tes repas et répond avec ton abonnement. Aucune clé, aucun coût en plus." : "En attente de ton accord : il sera demandé à la première analyse."}</div></div>` : aiCard() + garSetCard()}
   ${hasEnc ? `<button class="cta ${planSrc === "demo" ? "acc" : "soft"} sm" data-act="relock">${I.lock} ${planSrc === "demo" ? "Entrer mon code" : "Recharger mon programme"}</button><div style="height:8px"></div>` : ""}
   ${Host.kind !== "claude" ? `<div class="row" style="gap:8px"><button class="cta soft sm" data-act="export">Sauvegarder</button><button class="cta soft sm" data-act="import">Restaurer</button>${S.photos.length ? `<button class="cta soft sm" data-act="photoExport">Mes photos</button>` : ""}</div><input type="file" id="imp" accept="application/json,.json" class="hidden"><div style="height:8px"></div>` : ""}
@@ -2665,7 +2666,282 @@ function garProgress() {
 const garWeekTxt = k => { const r = gDay(k); return r ? [r.st != null ? `${int(r.st)} pas` : "", r.sl?.s ? `sommeil ${hDur(r.sl.s)}` : ""].filter(Boolean).map(x => ", " + x).join("") : ""; };
 
 /* ================= Actions ================= */
+/* ================= Notifications : le coach te prévient au bon moment ================= */
+// L'app calcule elle-même les notifications des 4 prochains jours (matin, repas, séance, soir) et les chiffre pour CE téléphone
+// (Web Push, RFC 8291). Le relais « coach-push » ne garde que ce texte chiffré et l'heure d'envoi : il ne peut pas le lire.
+// Chaque changement noté refait le planning 4 s après. Le service worker ajuste au dernier moment : ta récup du matin (montre),
+// la pesée déjà arrivée, et une séance pas notée qui décale la suite.
+const PUSH_URL = "https://otyavxlxfswmchnmtyno.supabase.co/functions/v1/coach-push", PUSHK = "coach.push", PUSH_DAYS = 4;
+const NKIND = [["matin", "Le matin", "Ta journée : séance, objectif, pesée. Récup basse : il te le dit."], ["repas", "Les repas", "10 min avant, avec les quantités du jour."],
+  ["seance", "La séance", "30 min avant. Récup basse : version prudente."], ["soir", "Le soir", "30 min avant le coucher : ce qu'il reste à noter."]];
+const pget = () => { const p = jget(PUSHK, null); return isObj(p) ? p : {}; };
+const pset = p => jset(PUSHK, p);
+const pushCan = () => Host.kind !== "claude" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const pushPerm = () => { try { return Notification.permission; } catch (e) { return "default"; } };
+const nOff = () => { const o = pget().off; return Array.isArray(o) ? o.filter(x => typeof x === "string") : []; };
+const pushReady = () => pushCan() && !!pget().on && pushPerm() === "granted";
+
+/* ---------- Chiffrement Web Push (RFC 8291, aes128gcm) : seul ce téléphone peut lire ---------- */
+const wpB64 = b => { let s = ""; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const wpUn = s => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); s += "=".repeat((4 - s.length % 4) % 4); return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+const wpCat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+async function wpHkdf(salt, ikm, info, n) { const k = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]); return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, k, n * 8)); }
+async function wpEncrypt(p256dh, auth, text) {
+  const C = crypto.subtle, te = new TextEncoder(), ua = wpUn(p256dh), kp = await C.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const as = new Uint8Array(await C.exportKey("raw", kp.publicKey)), uk = await C.importKey("raw", ua, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const ikm = await wpHkdf(wpUn(auth), new Uint8Array(await C.deriveBits({ name: "ECDH", public: uk }, kp.privateKey, 256)), wpCat(te.encode("WebPush: info\0"), ua, as), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16)), cek = await wpHkdf(salt, ikm, te.encode("Content-Encoding: aes128gcm\0"), 16), iv = await wpHkdf(salt, ikm, te.encode("Content-Encoding: nonce\0"), 12);
+  const ct = new Uint8Array(await C.encrypt({ name: "AES-GCM", iv }, await C.importKey("raw", cek, "AES-GCM", false, ["encrypt"]), wpCat(te.encode(text), new Uint8Array([2]))));
+  return wpB64(wpCat(salt, new Uint8Array([0, 0, 16, 0, 65]), as, ct));
+}
+const sha256hex = async s => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map(x => x.toString(16).padStart(2, "0")).join("");
+
+/* ---------- Ce que lit le service worker (IndexedDB « coach-sw ») ---------- */
+const KV = { p: null,
+  db() { return this.p ||= new Promise((ok, ko) => { const r = indexedDB.open("coach-sw", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => { const d = r.result; d.onversionchange = () => { d.close(); KV.p = null; }; d.onclose = () => { KV.p = null; }; ok(d); }; r.onerror = () => { KV.p = null; ko(r.error); }; }); },
+  async set(k, v) { const d = await this.db(); return new Promise((ok, ko) => { try { const t = d.transaction("kv", "readwrite"); t.objectStore("kv").put(v, k); t.oncomplete = () => ok(); t.onerror = t.onabort = () => ko(t.error); } catch (e) { KV.p = null; ko(e); } }); } };
+// Séances notées (pour « une séance pas notée décale la suite ») et la clé Garmin (pour la récup du matin), rien d'autre.
+async function mirrorSet() {
+  const t0 = today(), done = [], c = garCfg(), off = new Set(nOff());
+  for (let i = -PUSH_DAYS; i <= PUSH_DAYS; i++) { const j = addDays(t0, i); if (peek(j).workout) done.push(j); }
+  const gk = c && garOn() && (!off.has("matin") || !off.has("seance")) ? { key: c.key, token: c.token || "", exp: +c.exp || 0 } : null;
+  await KV.set("mirror", { at: Date.now(), done, gk });
+}
+
+/* ---------- Le planning : ce qui part, et quand ---------- */
+// Instant d'une heure HH:MM du jour k de l'app (après minuit : le lendemain), changement d'heure compris.
+const atOf = (k, t) => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d, 0, tOrd(t)).getTime(); };
+const relDay = (from, k) => { const n = diffDays(from, k); return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : n === -1 ? "hier" : dOf(k).toLocaleDateString("fr-FR", { weekday: "long" }); };
+const low1 = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : "";
+const appKey = at => { const d = new Date(at); if (d.getHours() < DAY_START) d.setDate(d.getDate() - 1); return keyOf(d); };
+const whenTxt = at => { const d = new Date(at); return `${relDay(today(), appKey(at))} à ${hmTxt(pad(d.getHours()) + ":" + pad(d.getMinutes()))}`; };
+// Réveil habituel d'après la montre : médiane des 14 dernières nuits, semaine et week-end à part (3 nuits au moins, sinon toutes).
+function wakeOf(k) { return M("wk" + k, () => {
+  if (!garOn()) return null; const we = j => dow(j) === 0 || dow(j) === 6, all = [], same = [];
+  for (let i = 0; i < 14; i++) { const j = addDays(today(), -i), w = S.gar?.d?.[j]?.sl?.w; if (!w) continue; const m = hm(w); if (m < 180 || m > 840) continue; all.push(m); if (we(j) === we(k)) same.push(m); }
+  const v = same.length >= 3 ? same : all.length >= 3 ? all : null; if (!v) return null; v.sort((a, b) => a - b); return v[v.length >> 1];
+}); }
+// Coucher : ton heure fixe, sinon ta moyenne des 7 dernières nuits (montre).
+const bedOf = k => { if (S.prefs.bed) return { t: S.prefs.bed, src: "pref" }; const g = garBed(addDays(k < today() ? k : today(), -1)); return g ? { t: g.avg, src: "gar" } : null; };
+const depTxt = (k, dep) => dep.length === 1 ? `Ta séance ${relDay(k, dep[0]) === "hier" ? "d'hier" : "de " + relDay(k, dep[0])} n'est pas notée` : `${dep.length} séances ne sont pas notées`;
+const fillWhy = (s, why) => s.replace(" ({why})", why.length ? ` (${why.join(", ")})` : "");
+// Récup du jour (montre) : connue maintenant, elle est écrite dans le texte ; sinon le service worker la lit au moment d'envoyer.
+function recFields(k, train, pd, kind) {
+  const t0 = today(), rc = k === t0 ? garRecovery(k) : null;
+  const rt = kind === "seance" ? [`${pd.name} dans 30 min · en prudent`, "", ""] : train ? [`Récup faible : ${pd.name} en prudent`, "", ""] : ["Aujourd'hui : repos, récup faible", "", ""];
+  const rb = kind === "seance" ? ["Récup faible ({why}) : choisis « Vidé » au départ, garde ta réserve.", "", ""]
+    : train ? ["Récup faible ({why}) : choisis « Vidé » au départ, garde ta réserve. Couche-toi tôt ce soir.", "Récup moyenne ({why}) : séance normale, sans forcer de record.", "Bien récupéré : vise le haut de tes fourchettes."]
+    : ["Récup faible ({why}) : priorité au sommeil ce soir, couche-toi tôt.", "", ""];
+  if (rc) return { now: { t: rt[rc.lvl], b: fillWhy(rb[rc.lvl], rc.why) } };
+  if (!garOn()) return {};
+  const base = garBase(k, "rhr");
+  return { g: 1, rt, rb, ...(base ? { base: Math.round(base * 10) / 10 } : {}) };
+}
+function pushPlan(now = Date.now()) {
+  if (locked || PLAN.demo || planSrc === "demo") return null;
+  const off = new Set(nOff()), t0 = today(), out = [];
+  const add = (kind, k, at, p, ttl, urg, url, topic) => { if (off.has(kind) || !Number.isFinite(at) || at < now - 50e3) return;
+    out.push({ at, ttl, urg, topic: topic || kind, p: { v: 1, k, kind, url, tag: `${topic || kind}-${k}`, ...p } }); };
+  for (let i = 0; i < PUSH_DAYS; i++) {
+    const k = addDays(t0, i), ag = agenda(k), d = peek(k), dp = dayPlan(k), st = mealSt(k), meals = k === t0 ? liveMeals(k).meals : dp.meals;
+    const pd = ag.pd, train = ag.type === "train" && !!pd && !d.workout && S.active?.k !== k, tt = train ? trainTime(k) : null, mode = train ? sessMode(k) : null;
+    const dep = []; for (let j = t0; j < k; j = addDays(j, 1)) if (agenda(j).type === "train" && !peek(j).workout) dep.push(j);
+    const alt = (t, b) => dep.length ? { dep, alt: { t, b } } : {}, one = dep.length === 1;
+    const depT = one ? `Séance ${relDay(k, dep[0]) === "hier" ? "d'hier" : "de " + relDay(k, dep[0])} pas notée` : `${dep.length} séances pas notées`;
+    // Le matin : 30 min après ton réveil habituel, avant le premier repas et avant la séance.
+    { const fm = meals.length ? tOrd(meals[0].time) : 720, w = wakeOf(k);
+      let m = w != null ? Math.max(360, w + 30) : Math.min(660, Math.max(420, fm - 60)); m = Math.min(m, fm - 20); if (tt) m = Math.min(m, tOrd(tt.t) - 40); m = Math.round(m / 5) * 5;
+      if (m >= 300) {
+        const L = [], todo = [];
+        if (train) L.push(`Séance ${pd.name}${tt ? ` à ${hmTxt(tt.t)}` : ""} · ${durMin(pd)} min${mode.m !== "normal" ? ` · ${MODEW[mode.m]}${mode.why ? ` (${mode.why})` : ""}` : ""}.`);
+        else if (ag.type === "off") L.push(`Repos imprévu (${offTxt(ag.why)}).`);
+        else if (ag.type === "rest") L.push(ag.makeup ? `Repos. Rattrapage possible : ${ag.makeup.name} (facultatif).` : `Repos.${ag.next ? ` Prochaine séance : ${ag.next.pd.name} ${relDay(k, ag.next.k)}.` : ""}`);
+        if (meals.length) L.push(`Objectif ${int(dp.kcal)} kcal · ${fmt(dp.p, 0)} g de protéines. Premier repas à ${hmTxt(meals[0].time)}.`);
+        for (const r of PLAN.reminders || []) if (k >= r.from && k <= r.to && (r.from === r.to || k === r.from || dow(k) === 1 || diffDays(k, r.to) < 3)) L.push(String(r.text).match(/^[^.!?]*[.!?]?/)[0]);
+        if (dow(k) === 1) L.push("Ton bilan de la semaine t'attend dans l'app.");
+        for (const h of habitsFor(k)) if (!habitDone(h, k)) { if (h.auto === "weight") todo.push("pesée"); else if (h.auto === "waist") todo.push("tour de taille"); else if (h.food === "creatine") todo.push("créatine"); }
+        const title = train ? `Aujourd'hui : ${pd.name}` : ag.live ? "Aujourd'hui : séance en cours" : ag.type === "off" ? "Aujourd'hui : repos imprévu" : ag.type === "done" ? "Aujourd'hui : séance notée" : ag.makeup ? "Aujourd'hui : repos, rattrapage possible" : "Aujourd'hui : repos";
+        const R = !mode || mode.m === "normal" ? recFields(k, train, pd, "matin") : {}, b = (R.now?.b ? R.now.b + "\n" : "") + L.join("\n");
+        add("matin", k, atOf(k, hmOfMin(m)), { t: R.now?.t || title, b, ...(todo.length ? { todo } : {}), ...(todo.includes("pesée") && garOn() ? { w: "pesée" } : {}), ...(R.g ? { g: 1, rt: R.rt, rb: R.rb, base: R.base } : {}), ...alt(depT, `Note-${one ? "la" : "les"} dans Coach, ou dis-lui que tu ${one ? "l'as sautée" : "les as sautées"} : la suite du programme en dépend.`) }, 3 * 3600, "normal", "./?v=today");
+      } }
+    // Les repas : 10 min avant, avec les quantités ajustées du jour.
+    for (const m of meals) {
+      if (st.done(m.id) || st.skip.has(m.id)) continue;
+      const b = [m.items, `${int(m.kcal)} kcal · ${fmt(m.p, 0)} g de protéines`, m.live ? `Ajusté aujourd'hui : ${m.live.map(chgTxt).join(", ")}.` : "", m.byGym ? `Décalé après ta séance (prévu à ${hmTxt(m.moved)}).` : ""].filter(Boolean).join("\n");
+      add("repas", k, atOf(k, m.time) - 10 * 60e3, { t: `${m.slot} à ${hmTxt(m.time)}`, b }, 1800, "high", "./?v=today", `repas-${String(m.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20)}`);
+    }
+    // La séance : 30 min avant ton heure (du jour, habituelle, ou apprise de tes séances).
+    if (train && tt) {
+      const title = `${pd.name} dans 30 min`, R = mode.m === "normal" ? recFields(k, true, pd, "seance") : {};
+      const b = (R.now?.b ? R.now.b + "\n" : "") + `Début ${hmTxt(tt.t)} · ${durMin(pd)} min · séance ${MODEW[mode.m]}${mode.m !== "normal" && mode.why ? ` (${mode.why})` : ""}.`;
+      add("seance", k, atOf(k, tt.t) - 30 * 60e3, { t: R.now?.t || title, b, ...(R.g ? { g: 1, rt: R.rt, rb: R.rb, base: R.base } : {}), ...alt("Ta séance dans 30 min", `${depTxt(k, dep)} : ouvre Coach pour voir laquelle faire.`) }, 1800, "high", "./?v=gym");
+    }
+    // Le soir : 30 min avant le coucher, ce qu'il reste à noter.
+    { const bd = bedOf(k), last = meals.length ? tOrd(meals[meals.length - 1].time) : 1260, bm = Math.min(bd ? tOrd(bd.t) : last + 120, 1620), miss = [];
+      for (const m of dp.meals) if (!st.done(m.id) && !st.skip.has(m.id)) miss.push(low1(m.slot));
+      if (ag.type === "train" && !d.workout) miss.push("ta séance");
+      for (const h of habitsFor(k)) if (!habitDone(h, k) && !(h.id === "sleep" || /coucher|dormir|sommeil/i.test(h.label || ""))) miss.push(low1(h.label)); // le coucher ne se coche qu'après
+      const t = miss.length ? (bd ? "Coucher dans 30 min" : "Fin de journée") : "Journée validée";
+      const b = (miss.length ? `Pas encore noté : ${miss.join(", ")}.` : "Tout est noté.") + (bd ? `\nAu lit à ${hmTxt(bd.t)}${bd.src === "gar" ? " (ta moyenne)" : ""} : écrans coupés, lumière basse.` : "");
+      add("soir", k, atOf(k, hmOfMin(bm - 30)), { t, b }, 3600, "normal", "./?v=today"); }
+  }
+  return out.sort((a, b) => a.at - b.at).slice(0, 48);
+}
+
+/* ---------- Envoi du planning au relais ---------- */
+let pushT = 0, pushBusy = null, pushAgain = false, pushLoop = 0, pushUI = "", swReg = null;
+function pushLater(ms = 4000) { if (!pushReady()) return; clearTimeout(pushT); pushT = setTimeout(() => { pushT = 0; pushSync(); }, ms); }
+async function pushCall(b, keep) {
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch(PUSH_URL, { method: "POST", cache: "no-store", keepalive: !!keep, signal: ctl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+    let j = null; try { j = await r.json(); } catch (e) {}
+    return { st: r.status, j: isObj(j) ? j : {} };
+  } catch (e) { return { st: 0, j: {} }; } finally { clearTimeout(tm); }
+}
+const swReady = async () => swReg || (swReg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, ko) => setTimeout(() => ko(new Error("sw")), 8000))]));
+// L'abonnement push de ce téléphone, signé pour la clé du relais (récupérée une fois, gardée ici).
+async function pushSub(fresh) {
+  const reg = await swReady(); let P = pget(), sub = await reg.pushManager.getSubscription();
+  if (!P.vk || fresh) { const r = await pushCall({ a: "key" }); if (r.st !== 200 || typeof r.j.key !== "string") throw new Error("net"); P = pget(); P.vk = r.j.key; pset(P); }
+  let same = true; try { const k = sub?.options?.applicationServerKey; if (k) same = wpB64(k) === P.vk; } catch (e) {}
+  if (sub && !same) { await sub.unsubscribe().catch(() => {}); sub = null; }
+  return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: wpUn(P.vk) });
+}
+async function pushReg(sub, proof) {
+  const P = pget(), pr = proof || P.proof, b = { a: "reg", endpoint: sub.endpoint, ...(P.id && P.token ? { id: P.id, token: P.token } : {}), ...(pr ? { proof: pr } : {}) };
+  let r = await pushCall(b);
+  if (r.st === 403 && !proof && P.proof) { const Q = pget(); delete Q.proof; pset(Q); delete b.proof; r = await pushCall(b); } // ancienne preuve (code changé) : sans
+  if (r.st === 200 && typeof r.j.id === "string") { const Q = pget(); Q.id = r.j.id; if (r.j.token) Q.token = r.j.token; Q.ep = sub.endpoint; if (proof) Q.proof = proof; delete Q.need; pset(Q); return { ok: true }; }
+  return { ok: false, st: r.st, err: r.j.error || "" };
+}
+const pushErr = (P, e) => { P = pget(); P.err = e; pset(P); return P; };
+async function pushSync(force, keep) {
+  if (!pushReady()) return null;
+  if (pushBusy) { pushAgain = true; return pushBusy; }
+  pushBusy = (async () => {
+    try {
+      const list = pushPlan(); if (!list) return pget();
+      const sub = await pushSub();
+      let P = pget();
+      if (!P.id || !P.token || sub.endpoint !== P.ep) { const g = await pushReg(sub); if (!g.ok) { if (g.st === 409) { P = pget(); P.need = "code"; pset(P); } return pushErr(P, g.st === 409 ? "taken" : g.st ? "server" : "net"); } }
+      try { await mirrorSet(); } catch (e) {}
+      P = pget();
+      const h = await sha256hex(sub.endpoint + JSON.stringify(list.map(n => [n.at, n.ttl, n.urg, n.topic, n.p])));
+      if (!force && h === P.h && !P.err && Date.now() - (+P.at || 0) < 20 * 3600e3) return P;
+      const p256 = wpB64(sub.getKey("p256dh")), auth = wpB64(sub.getKey("auth")), jobs = [];
+      for (const n of list) jobs.push({ at: n.at, body: await wpEncrypt(p256, auth, JSON.stringify(n.p)), ttl: n.ttl, urg: n.urg, topic: n.topic });
+      let r = await pushCall({ a: "set", id: P.id, token: P.token, jobs }, keep && JSON.stringify(jobs).length < 60000);
+      if (r.st === 401) { const g = await pushReg(sub); if (!g.ok) { if (g.st === 409) { P = pget(); P.need = "code"; pset(P); } return pushErr(P, g.st === 409 ? "taken" : g.st ? "server" : "net"); } P = pget(); r = await pushCall({ a: "set", id: P.id, token: P.token, jobs }); }
+      P = pget();
+      if (r.st !== 200) return pushErr(P, r.st === 0 ? "net" : "server");
+      // Le relais a changé de clé, ou Apple a fermé cet abonnement : nouvel abonnement, puis nouveau planning (2 essais au plus).
+      if ((r.j.key && r.j.key !== P.vk) || r.j.dead) {
+        if (r.j.key) P.vk = r.j.key; P.h = ""; P.ep = ""; pset(P); await sub.unsubscribe().catch(() => {});
+        if (++pushLoop <= 2) pushAgain = true; else return pushErr(P, "server");
+        return P;
+      }
+      pushLoop = 0;
+      Object.assign(P, { h, at: Date.now(), n: jobs.length, next: list[0] ? { at: list[0].at, t: list[0].p.t } : null, last: isObj(r.j.last) ? r.j.last : null, err: "" }); pset(P);
+      return P;
+    } catch (e) { return pushErr(null, e?.name === "NotAllowedError" ? "perm" : "net"); }
+  })().finally(() => { pushBusy = null; notifPaint(); if (pushAgain) { pushAgain = false; pushLater(1500); } });
+  return pushBusy;
+}
+// Activer : la demande d'autorisation part pendant ton geste (iOS l'exige), le reste suit.
+async function pushStart(perm, proof) {
+  pushUI = "on"; notifPaint();
+  try {
+    const p = await perm;
+    if (p !== "granted") { pushErr(null, p === "denied" ? "denied" : "perm"); return; }
+    const sub = await pushSub(true), g = await pushReg(sub, proof);
+    if (!g.ok) {
+      const P = pget(); if (g.st === 409) P.need = "code"; pset(P);
+      pushErr(null, g.st === 409 ? "taken" : g.st === 403 ? "proof" : g.st ? "server" : "net");
+      if (g.st === 403) toast("Code incorrect. Vérifie les 5 mots."); return;
+    }
+    const P = pget(); P.on = true; delete P.err; pset(P);
+    const r = await pushSync(true); toast(r?.err ? "Notifications activées. Planning envoyé dès que le réseau revient." : `Notifications activées · ${plural(r?.n || 0, "prévue", "prévues")} sur 4 jours.`);
+  } catch (e) { pushErr(null, e?.name === "NotAllowedError" ? "perm" : "net"); }
+  finally { pushUI = ""; notifPaint(); }
+}
+// Ton code de 5 mots → preuve pour le relais (PBKDF2, sel propre aux notifications : elle ne déchiffre pas ton programme).
+async function pushProof(code) {
+  const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(normCode(code)), "PBKDF2", false, ["deriveBits"]);
+  const b = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode("coach-push-owner-v1"), iterations: 600000, hash: "SHA-256" }, km, 256);
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+function pushGo(v) { // touché sur une notification avec l'app déjà ouverte
+  if (!TABS.some(x => x[0] === v) || S.active || locked || document.getElementById("sheet").classList.contains("show")) return;
+  sel = null; go(v); window.scrollTo(0, 0);
+}
+
+/* ---------- Réglages : la carte « Notifications » ---------- */
+function notifCard() {
+  if (Host.kind === "claude") return "";
+  const P = pget(), perm = pushPerm(), head = (b, sub) => `<div class="lbl">Notifications</div><div class="b" style="margin-top:2px">${b}</div>${sub ? `<div class="sm" style="margin-top:4px">${sub}</div>` : ""}`;
+  if (!pushCan()) return `<div class="card tight" id="notifCard">${head("Pas disponibles ici", installed() ? "Il faut iOS 16.4 ou plus récent : Réglages de l'iPhone › Général › Mise à jour logicielle." : "Elles marchent seulement dans l'app installée : Safari › Partager › « Sur l'écran d'accueil », puis ouvre Coach depuis son icône.")}</div>`;
+  if (perm === "denied") return `<div class="card tight" id="notifCard">${head("Refusées sur cet iPhone", "Pour les rouvrir : Réglages de l'iPhone › Notifications › Coach › Autoriser les notifications. Puis reviens ici.")}</div>`;
+  const busy = pushUI || pushBusy ? '<span class="spin"></span>' : "";
+  if (!P.on || perm !== "granted" || !P.id) {
+    const code = P.need === "code" ? `<div class="sm" style="margin-top:10px">Un autre appareil reçoit déjà les notifications de Coach. Ton code de 5 mots les fait arriver ici à la place.</div>
+      <div class="say" style="margin-top:8px"><input id="nCodeIn" placeholder="Ton code en 5 mots" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-label="Code"><button class="send" data-act="notifCode" aria-label="Valider le code">${busy || I.send}</button></div>` : "";
+    const err = P.err && !["taken", "proof"].includes(P.err) ? `<div style="height:10px"></div>${note("warn", notifErr(P.err))}` : "";
+    return `<div class="card tight" id="notifCard">${head("Le coach te prévient", "Au bon moment, sans ouvrir l'app : ta journée le matin, chaque repas avec ses quantités, ta séance (prudente si ta récup est basse), et le soir ce qu'il reste à noter.")}
+      ${err}${code}${P.need === "code" ? "" : `<button class="cta acc sm" style="margin-top:12px" data-act="notifOn">${busy || I.bell || ""} Activer les notifications</button>`}
+      <div class="xs mut" style="margin-top:8px">Le texte est chiffré sur ce téléphone avant de partir : ton relais privé ne fait que l'envoyer à l'heure, sans pouvoir le lire.</div></div>`;
+  }
+  const off = new Set(nOff()), list = pushPlan() || [], nx = list[0];
+  const rows = NKIND.map(([k, l, d]) => `<button class="check ${off.has(k) ? "" : "on"}" data-act="notifKind" data-k="${k}" aria-pressed="${!off.has(k)}"><span class="box">${I.check}</span><span class="grow"><span class="b">${l}</span><span class="xs mut" style="display:block;margin-top:2px">${d}</span></span></button>`).join("");
+  const lt = learnedTrain(), gb = garBed(addDays(today(), -1));
+  const prev = list.slice(0, 5).map(n => { const d = new Date(n.at); return `<div class="tlr"><span class="tm">${hmTxt(pad(d.getHours()) + ":" + pad(d.getMinutes()))}</span><span class="grow">${esc(n.p.t)}</span><span class="xs mut">${esc(relDay(today(), appKey(n.at)))}</span></div>`; }).join("");
+  const bad = P.last && !(P.last.status >= 200 && P.last.status < 300) ? `Dernier envoi refusé par Apple (${esc(P.last.status)}${P.last.reason ? " " + esc(P.last.reason) : ""}).` : "";
+  return `<div class="card tight" id="notifCard">${head(busy ? `Mise à jour… ${busy}` : "Activées", nx ? `Prochaine : <b>${esc(nx.p.t)}</b>, ${whenTxt(nx.at)}. ${plural(list.length, "prévue", "prévues")} sur 4 jours.` : "Rien de prévu dans les 4 prochains jours.")}
+    ${P.err ? `<div style="height:10px"></div>${note("warn", notifErr(P.err))}` : bad ? `<div style="height:10px"></div>${note("warn", bad)}` : ""}
+    <div style="margin-top:6px">${rows}</div>
+    <div class="list" style="margin:10px 0 0"><label class="field"><span class="sm">Séance d'habitude</span><input type="time" id="nTrain" value="${esc(S.prefs.train || "")}" aria-label="Heure de séance habituelle"></label><label class="field" style="border-bottom:0"><span class="sm">Coucher</span><input type="time" id="nBed" value="${esc(S.prefs.bed || "")}" aria-label="Heure de coucher"></label></div>
+    <div class="xs mut" style="margin-top:6px">Vide : séance ${lt ? `vers ${hmTxt(lt)}, d'après tes séances` : "sans rappel tant que l'heure est inconnue"} ; coucher ${gb ? `vers ${hmTxt(gb.avg)}, d'après ta montre` : "inconnu : rappel du soir 2 h après le dîner"}. Une heure dite au coach pour un jour passe avant.</div>
+    ${prev ? `<div class="lbl" style="margin:14px 0 2px">À venir</div><div class="tl2" style="margin-top:4px;border-top:0">${prev}</div>` : ""}
+    <div class="row" style="gap:8px;margin-top:12px"><button class="cta soft sm" data-act="notifTest">Envoyer un test</button><button class="cta soft sm" data-act="notifOff">Couper</button></div>
+    <div class="xs mut" style="margin-top:8px">Chiffrées sur ce téléphone : ton relais privé les envoie à l'heure sans pouvoir les lire. Si l'app reste fermée, le planning des 4 jours part quand même ; ce que tu notes le met à jour.</div></div>`;
+}
+const notifErr = e => ({ net: "Pas de réseau, ou le relais ne répond pas : le planning repart tout seul à la prochaine ouverture.", server: "Le relais a refusé le planning. Nouvel essai à la prochaine ouverture.",
+  perm: "iOS n'a pas donné l'autorisation. Touche encore « Activer » ; sinon : Réglages de l'iPhone › Notifications › Coach.", denied: "Notifications refusées : Réglages de l'iPhone › Notifications › Coach › Autoriser.",
+  taken: "Un autre appareil reçoit les notifications. Entre ton code de 5 mots pour les recevoir ici.", proof: "Code incorrect." }[e] || "Notifications : erreur inconnue, nouvel essai à la prochaine ouverture.");
+function notifPaint() {
+  const el = document.getElementById("notifCard"); if (!el) return;
+  const ae = document.activeElement; if (ae && el.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+  const tp = document.createElement("template"); tp.innerHTML = notifCard().trim(); const n = tp.content.firstElementChild; if (n) el.replaceWith(n);
+}
+pushHook = () => pushLater();
+
 const A = {
+  notifOn: () => { if (pushUI) return; if (!pushCan()) { notifPaint(); return; } let perm; try { perm = Notification.requestPermission(); } catch (e) { perm = Promise.resolve(pushPerm()); } pushStart(perm); },
+  notifCode: () => { const code = val("nCodeIn"); if (!code.trim() || pushUI) return; const perm = pushPerm() === "granted" ? "granted" : Notification.requestPermission(); pushUI = "code"; notifPaint();
+    pushProof(code).then(pr => pushStart(perm, pr), () => { pushUI = ""; notifPaint(); toast("Code incorrect. Vérifie les 5 mots."); }); },
+  notifKind: d => { if (!NKIND.some(x => x[0] === d.k)) return; const P = pget(), s = new Set(nOff()); if (s.has(d.k)) s.delete(d.k); else s.add(d.k); P.off = [...s]; pset(P); notifPaint(); pushLater(800); },
+  notifTest: async () => {
+    const P = pget(); if (pushUI || !P.id) return; pushUI = "test"; notifPaint();
+    try {
+      const sub = await pushSub(), nx = (pushPlan() || [])[0];
+      const body = await wpEncrypt(wpB64(sub.getKey("p256dh")), wpB64(sub.getKey("auth")), JSON.stringify({ v: 1, k: today(), kind: "test", t: "Coach : notifications actives", b: nx ? `Prochaine : ${nx.p.t}, ${whenTxt(nx.at)}.` : "Rien de prévu dans les 4 prochains jours.", url: "./?v=today", tag: "test" }));
+      const r = await pushCall({ a: "test", id: P.id, token: P.token, body }), s = +r.j.status || 0;
+      if (r.st === 429) toast("Attends 5 secondes entre deux tests.");
+      else if (r.st !== 200) toast(r.st === 0 ? "Pas de réseau : test impossible." : r.st === 401 ? "Ce téléphone n'est plus inscrit : coupe puis réactive les notifications." : "Le relais refuse le test.");
+      else if (s >= 200 && s < 300) toast("Test envoyé : il arrive dans quelques secondes.");
+      else if (s === 404 || s === 410) { toast("Apple a fermé l'abonnement de ce téléphone : je le renouvelle."); const Q = pget(); Q.ep = ""; Q.h = ""; pset(Q); await sub.unsubscribe().catch(() => {}); pushLater(300); }
+      else toast(`Apple refuse l'envoi (${s || "réseau"}${r.j.reason ? " " + r.j.reason : ""}).`);
+    } catch (e) { toast(e?.name === "NotAllowedError" ? "iOS n'autorise pas les notifications pour Coach." : "Test impossible : pas de réseau."); }
+    finally { pushUI = ""; notifPaint(); }
+  },
+  notifOff: async () => {
+    const P = pget(); clearTimeout(pushT); pushT = 0;
+    try { const sub = await (await swReady()).pushManager.getSubscription(); await sub?.unsubscribe(); } catch (e) {}
+    if (P.id && P.token) pushCall({ a: "del", id: P.id, token: P.token });
+    KV.set("mirror", null).catch(() => {});
+    pset({ ...(Array.isArray(P.off) ? { off: P.off } : {}), ...(P.vk ? { vk: P.vk } : {}), ...(P.proof ? { proof: P.proof } : {}) }); notifPaint(); toast("Notifications coupées.");
+  },
   go: d => go(d.t),
   jump: d => { const el = document.getElementById(d.id); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" }); },
   garSetup: () => { settingsSheet(); setTimeout(() => document.getElementById("garCard")?.scrollIntoView({ block: "start", behavior: "smooth" }), 400); },
@@ -2683,7 +2959,7 @@ const A = {
   },
   garSync: async () => { if (!garCfg()) return; const p = garSync(true); garPaint(); const r = await p; if (r?.ok) toast(r.nw ? `Montre à jour · ${plural(r.nw, "pesée importée", "pesées importées")}` : "Montre à jour"); else if (r && !r.gone) toast(garErrTxt(r.err)); },
   garDel: () => sheet(`<h3>Retirer la montre ?</h3><p class="mut" style="margin:-4px 2px 14px">La clé est effacée de ce téléphone et les données de la montre quittent l'app. Tes pesées restent. Pour couper aussi côté Garmin, supprime la clé dans Garmin Connect.</p><button class="cta acc sm" data-act="garDelOk">Retirer la montre</button><div style="height:8px"></div><button class="cta soft sm" data-act="settings">Annuler</button>`),
-  garDelOk: () => { try { localStorage.removeItem(GARK); } catch (e) {} S.gar = { w: Array.isArray(S.gar?.w) ? S.gar.w : [] }; /* garde la liste des pesées effacées : jamais réimportées */ garNext = 0; undoSnap = null; save(); render(); settingsSheet(); toast("Montre retirée."); },
+  garDelOk: () => { try { localStorage.removeItem(GARK); } catch (e) {} S.gar = { w: Array.isArray(S.gar?.w) ? S.gar.w : [] }; /* garde la liste des pesées effacées : jamais réimportées */ garNext = 0; undoSnap = null; save(); if (pget().on) mirrorSet().catch(() => {}); render(); settingsSheet(); toast("Montre retirée."); },
   settings: () => settingsSheet(),
   closeSheet: () => closeSheet(),
   start: d => { if (S.active) { go("gym"); return; } const k = cur(); if (peek(k).workout) { toast(past() ? "Séance déjà notée ce jour-là : touche Corriger." : "Séance déjà faite aujourd'hui. Jamais deux le même jour."); return; }
@@ -2793,7 +3069,8 @@ const A = {
   applyAdj: () => { const D = decide(); if (D.verdict !== "adjust") return; closeSheet(); act(D.action.type === "remove" ? "Retour au plan de base" : "Plan ajusté pour la semaine", () => applyDecision(D)); },
   rmAdj: d => act("Ajustement retiré", () => { const x = S.adjust.find(y => y.id === d.id); if (!x) return; if (!x.d || x.d >= today()) S.adjust = S.adjust.filter(y => y !== x); else x.end = today(); }), // les jours passés gardent leur plan
   unlock: async () => { const code = val("codeIn"); if (!code.trim() || busy) return; busy = true; render(); restore("codeIn", code);
-    try { const p = await decryptPlan(code); S.plan = p; PLAN = p; planSrc = "local"; locked = false; busy = false; S.ui.demo = false; save(); lastTab = null; go("today"); toast(`Programme déverrouillé. Salut ${p.owner || ""} 👋`); }
+    try { const p = await decryptPlan(code); S.plan = p; PLAN = p; planSrc = "local"; locked = false; busy = false; S.ui.demo = false; save(); lastTab = null; go("today"); toast(`Programme déverrouillé. Salut ${p.owner || ""} 👋`);
+      if (pushCan()) setTimeout(() => pushProof(code).then(pr => { const P = pget(); P.proof = pr; pset(P); pushLater(500); }).catch(() => {}), 1500); }
     catch (e) { busy = false; render(); restore("codeIn", code); toast("Code incorrect. Vérifie les 5 mots."); } },
   demo: () => { locked = false; S.ui.demo = true; save(); go("today"); },
   relock: () => { closeSheet(); locked = true; render(); },
@@ -2945,6 +3222,8 @@ document.addEventListener("change", e => {
   if (el.dataset?.change === "cmpA" || el.dataset?.change === "cmpB") { S.ui[el.dataset.change === "cmpA" ? "ca" : "cb"] = el.value; save(); cmpSheet(); }
   if (el.id === "photoIn" && el.files?.[0]) addPhoto(el.files[0]);
   if (el.id === "dayIn" && el.value) setDay(el.value);
+  if (el.id === "nTrain" || el.id === "nBed") { const f = el.id === "nTrain" ? "train" : "bed", v = el.value; if (v && !/^\d{2}:\d{2}$/.test(v)) return; if (v === (S.prefs[f] || "")) return;
+    if (v) S.prefs[f] = v; else delete S.prefs[f]; save(); render(); el.blur(); notifPaint(); toast(v ? `${f === "train" ? "Séance d'habitude" : "Coucher"} à ${hmTxt(v)} : ton agenda et tes rappels suivent.` : f === "train" ? "Heure de séance habituelle oubliée." : "Heure de coucher oubliée."); }
   if (el.id === "imp" && el.files?.[0]) { if (chatBusy) { toast("Attends la fin de la réponse du coach."); el.value = ""; return; } const f = el.files[0], r = new FileReader(); el.value = ""; // le même fichier peut être rechoisi
     r.onload = () => { let x; try { x = JSON.parse(r.result); } catch (e) {} if (!isObj(x) || !isObj(x.days)) { toast("Fichier invalide : ce n'est pas une sauvegarde de Coach."); return; } restoreSheet(x); }; r.readAsText(f); }
 });
@@ -2955,6 +3234,7 @@ document.addEventListener("keydown", e => {
   if (e.target.id === "askText") { e.preventDefault(); A.ask({}); }
   if (e.target.id === "chatIn") { e.preventDefault(); A.chatSend(); }
   if (e.target.id === "garKeyIn") { e.preventDefault(); A.garSave(); }
+  if (e.target.id === "nCodeIn") { e.preventDefault(); A.notifCode(); }
 });
 document.addEventListener("input", e => { if (e.target.id === "cmpR") { const v = +e.target.value; document.getElementById("cmpB")?.style.setProperty("clip-path", `inset(0 ${100 - v}% 0 0)`); document.getElementById("cmpL")?.style.setProperty("left", v + "%"); } if (e.target.tagName === "TEXTAREA") { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; } });
 document.getElementById("toastUndo").onclick = () => { if (undoSnap) { const sn = undoSnap, full = undoMore?.snap === sn, g = S.gar, gw = S.weights.filter(w => w.src === "garmin"); S = JSON.parse(sn); undoSnap = null;
@@ -2979,7 +3259,7 @@ function swApply(force) {
   location.reload();
 }
 function swCheck(upd) { try { navigator.serviceWorker?.getRegistration?.().then(r => { if (upd) r?.update().catch(() => {}); (navigator.serviceWorker.controller || r?.active)?.postMessage("check"); }).catch(() => {}); } catch (e) {} }
-document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); swApply(true); return; }
+document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); if (pushT) { clearTimeout(pushT); pushT = 0; pushSync(false, true); } swApply(true); return; }
   // Revenu après plus de 15 s pendant une réponse de l'IA : sans nouvelles du flux dans les 12 s, il est coupé (iOS l'a souvent tué).
   const away = Date.now() - hiddenAt;
   if (WD.stops.size && away > 15000) { WD.last = Date.now(); WD.limit = 12000; }
@@ -2987,8 +3267,9 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) { hid
   if (sel && !S.active && away > 30 * 60000) { sel = null; closeSheet(); window.scrollTo(0, 0); }
   if (away > 60000) { swApply(true); swCheck(true); } // une mise à jour publiée arrive sans fermer l'app
   if (!document.getElementById("sheet").classList.contains("show")) { render(); checkpointPopup(); } // bilan du lundi / du 1er aussi au retour d'arrière-plan
-  garSync(); });
+  garSync(); pushLater(2500); });
 setInterval(() => { if (!document.hidden) garSync(); }, 5 * 60000); // montre : toutes les 5 minutes tant que l'app est ouverte
+setInterval(() => { if (!document.hidden) pushLater(0); }, 30 * 60000); // notifications : le planning suit l'heure qui avance
 try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
 
 (async () => {
@@ -2996,6 +3277,8 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
   // Rechargé pour une mise à jour pendant que l'app dormait : même onglet ; même jour s'il y a moins de 30 min (sinon aujourd'hui, comme au retour d'arrière-plan).
   try { const v = JSON.parse(sessionStorage.getItem("coach.view") || "null"), age = Date.now() - (+v?.at || 0); sessionStorage.removeItem("coach.view");
     if (v && age < 12 * 3600e3) { if (TABS.some(x => x[0] === v.tab)) tab = v.tab; if (typeof v.sel === "string" && age < 30 * 60000 && /^\d{4}-\d{2}-\d{2}$/.test(v.sel) && v.sel < today()) sel = v.sel; } } catch (e) {}
+  // Ouvert en touchant une notification : son onglet (repas → Aujourd'hui, séance → Séance), puis l'adresse redevient propre.
+  try { const v = new URLSearchParams(location.search).get("v"); if (v) { if (TABS.some(x => x[0] === v)) { tab = v; sel = null; } window.history.replaceState(null, "", location.pathname); } } catch (e) {} // « history » de l'app = historique des séries
   if (S.active) tab = "gym";
   try { if (!window.indexedDB) photosOK = false; else await Promise.race([PDB.open(), new Promise((_, rej) => setTimeout(() => rej(0), 3000))]); } catch (e) { photosOK = false; }
   aiBoot();
@@ -3008,8 +3291,9 @@ try { window.claude?.hot?.snapshot?.(() => ({ tab })); } catch (e) {}
   garSync();
   if ("serviceWorker" in navigator && !window.claude) try {
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("message", e => { if (e.data === "updated") { swNew = true; swApply(); } });
+    navigator.serviceWorker.addEventListener("message", e => { if (e.data === "updated") { swNew = true; swApply(); } else if (isObj(e.data) && typeof e.data.go === "string") pushGo(e.data.go); });
     navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) { swNew = true; swApply(); } });
     navigator.serviceWorker.register("sw.js").then(() => swCheck()).catch(() => {});
+    if (pushCan()) { swReady().catch(() => {}); if (pget().on) pushLater(3000); }
   } catch (e) {}
 })();
